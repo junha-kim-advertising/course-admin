@@ -1,0 +1,11 @@
+{
+  "org": "rbs-advertising",
+  "template_repo": "team-site-template",
+  "admin_repo": "course-admin",
+  "records_repo": "course-records",
+  "instructor_username": "junha-kim-marketing",
+  "instructor_display": "Prof. Kim",
+  "course_title": "Introduction to Advertising",
+  "timezone": "America/New_York",
+  "limit_comments_to_team": true
+}
