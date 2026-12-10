@@ -6,6 +6,8 @@ Dashboard: https://rbs-advertising.github.io/course-admin/
 
 ## One time setup
 
+### 1. Token for the dashboard and the sync
+
 The dashboard and the sync both use one token. Only you can create it.
 
 1. Open https://github.com/settings/tokens/new (Settings, Developer settings, Personal access tokens, Tokens (classic), Generate new token).
@@ -16,6 +18,39 @@ The dashboard and the sync both use one token. Only you can create it.
 6. Open the dashboard and paste the same token to sign in.
 
 When the token expires, make a new one, replace the secret, and sign in to the dashboard with it.
+
+### 2. Sign-in for students on the team sites (about 15 minutes)
+
+Students edit pages, comment, and see history on their team site. For that, the site needs a small free helper on Cloudflare and a GitHub App. Do these in order.
+
+**A. Create the helper on Cloudflare**
+
+1. Sign up for a free account at https://dash.cloudflare.com/sign-up.
+2. Open **Workers and Pages**, click **Create**, then **Create Worker**. Name it `rbs-sign-in` and click **Deploy**.
+3. Click **Edit code**. Delete everything in the editor, paste the whole content of `sign-in-helper.js` from this repository, and click **Deploy**.
+4. Copy the helper address shown at the top, for example `https://rbs-sign-in.yourname.workers.dev`.
+
+**B. Create the GitHub App**
+
+1. Open https://github.com/organizations/rbs-advertising/settings/apps/new.
+2. GitHub App name: `RBS Advertising team sites`. Homepage URL: `https://rbs-advertising.github.io`.
+3. Callback URL: the helper address followed by `/callback`, for example `https://rbs-sign-in.yourname.workers.dev/callback`.
+4. Leave **Expire user authorization tokens** checked. Leave **Request user authorization (OAuth) during installation** unchecked.
+5. Under Webhook, uncheck **Active**.
+6. Under Repository permissions, set **Contents**, **Issues**, and **Pull requests** to **Read and write**. Leave everything else as is.
+7. Where can this GitHub App be installed: **Only on this account**. Click **Create GitHub App**.
+8. On the next page, copy the **Client ID**. Click **Generate a new client secret** and copy the secret.
+9. In the left menu, click **Install App**, then **Install** next to rbs-advertising, choose **All repositories**, and click **Install**.
+
+**C. Connect the two**
+
+1. Back in Cloudflare, open the `rbs-sign-in` worker, then **Settings**, then **Variables and Secrets**.
+2. Add `GITHUB_CLIENT_ID` as Text with the Client ID.
+3. Add `GITHUB_CLIENT_SECRET` as Secret with the client secret.
+4. Add `ALLOWED_ORIGIN` as Text with `https://rbs-advertising.github.io`. Click **Deploy**.
+5. In the dashboard, open **Overview**, paste the helper address under **Sign-in on team sites**, and click **Save address**.
+
+About a minute later every team site shows **Sign in to edit and comment**. A student signs in once with GitHub, approves the app, and returns to the site.
 
 ## Everyday work in the dashboard
 
@@ -29,8 +64,8 @@ When the token expires, make a new one, replace the secret, and sign in to the d
 | Add, change, or delete a task | **Tasks**. A task applies to every team in the semester and campus shown, and to no other. |
 | Open or close a task now | **Tasks**, then **Open now** or **Closed**. **Follow dates** returns it to its open and due times. |
 | Lock or unlock a section | **Sections**. Make an exception for one team at the bottom of that page. |
-| Approve an edit to a locked page | **Overview** lists every change waiting for you. Open it, read **Files changed**, approve, and merge. Close it to reject. |
-| Comment on a team's work | Open the team site. Click **Comment** under any heading, or select text and click **Comment on selected text**. |
+| Approve an edit to a locked page | **Overview** lists every change waiting for you. Click **Review**, read what changed, then **Approve and save** or **Reject**. |
+| Comment on a team's work | Sign in on the team site. Click **Comment** under any heading, or select text and click **Comment on selected text**. Edit, resolve, and delete comments there. |
 | End a semester | Click **Edit team** on each team and check **Archived**. The site stays online and becomes read only. |
 
 Nothing changes for students until you click **Save and apply**.
@@ -38,8 +73,9 @@ Nothing changes for students until you click **Save and apply**.
 ## What students do
 
 1. Accept the email invitation. A student without a GitHub account creates one from that email.
-2. Open the team site and choose the name the site shows for them.
-3. Add decisions, evidence, AI log entries, meeting notes, and milestones with the red form buttons on each page.
+2. Open the team site and click **Sign in to edit and comment**.
+3. Click **Edit this page** on any open page. Each part of the page is a text box, a list, or a table row. Click **Save changes**.
+4. Comment, reply, and see the history of every page on the site itself.
 
 When a student accepts, the sync matches their GitHub username to the roster. If two students on one team accept in the same 15 minutes, the dashboard asks you to pick which username belongs to whom.
 
@@ -67,5 +103,6 @@ When a student accepts, the sync matches their GitHub username to the roster. If
 | `config.json` | Teams, section locks for each semester and campus, tasks. Written by the dashboard. |
 | `status.json` | Team status for the dashboard. Written by the sync. |
 | `sync.py` | Applies everything to GitHub |
+| `sign-in-helper.js` | The code you paste into the Cloudflare worker |
 | `course-records/roster.json` | Private. Students, emails, team assignments. Written by the dashboard. |
 | `course-records/invites.json` | Private. Invitation status for each student. Written by the sync. |

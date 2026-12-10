@@ -897,16 +897,22 @@
     if (status && status.problems && status.problems.length) {
       html += '<div class="notice bad"><strong>The last sync reported problems.</strong><ul>' + status.problems.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></div>';
     }
+    const authUrl = state.settings.auth_url || '';
+    html += '<h2>Sign-in on team sites</h2>' + (authUrl ? '<p class="muted">Students sign in through ' + esc(authUrl) + '.</p>' :
+      '<div class="notice warn">Not set up yet, so students cannot edit or comment on the sites. Follow the sign-in steps in the README, then paste the helper address here.</div>') +
+      '<div class="toolbar"><input class="search" id="auth-url" type="url" placeholder="https://rbs-sign-in.yourname.workers.dev" value="' + esc(authUrl) + '" style="min-width:360px">' +
+      '<button class="button" id="auth-save">Save address</button></div>';
     html += '<h2>Changes waiting for your approval</h2>';
-    html += waiting.length ? '<div class="table-wrap"><table><thead><tr><th>Team</th><th>Change</th><th>By</th></tr></thead><tbody>' + waiting.map(function (w) {
-      return '<tr><td>' + esc(w.team) + '</td><td><a href="' + esc(w.url) + '" target="_blank" rel="noopener noreferrer">' + esc(w.title) + '</a></td><td>@' + esc(w.author) + '</td></tr>';
-    }).join('') + '</tbody></table></div><p class="muted">These are edits to locked pages. Open one, click Files changed to read it, then approve and merge it, or close it to reject it.</p>' : '<p class="muted">Nothing is waiting.</p>';
+    html += waiting.length ? '<div class="table-wrap"><table><thead><tr><th>Team</th><th>Change</th><th>By</th><th></th></tr></thead><tbody>' + waiting.map(function (w) {
+      return '<tr><td>' + esc(w.team) + '</td><td>' + esc(String(w.title).replace(/ \([a-z0-9-]+\.md\)$/, '')) + '</td><td>@' + esc(w.author) + '</td>' +
+        '<td><button class="button small primary" data-review="' + esc(w.repo + '#' + w.number) + '">Review</button></td></tr>';
+    }).join('') + '</tbody></table></div><p class="muted">These are edits to locked pages. Click Review to see exactly what changed, then approve or reject it.</p>' : '<p class="muted">Nothing is waiting.</p>';
     html += '<h2>Teams</h2>';
     if (!teams.length) return html + '<p class="muted">No teams in this semester and campus yet.</p>';
     html += '<div class="cards">' + teams.map(function (team) {
       const t = byRepo[team.repo] || {};
       return '<div class="panel"><h3>' + esc(team.name) + '</h3><div class="stat">' + esc(team.brand) + (team.status === 'archived' ? ', archived' : '') + '</div><ul>' +
-        '<li><a href="https://' + esc(org().toLowerCase()) + '.github.io/' + esc(team.repo) + '/" target="_blank" rel="noopener noreferrer">Team site</a>, <a href="https://github.com/' + esc(org()) + '/' + esc(team.repo) + '" target="_blank" rel="noopener noreferrer">Repository</a></li>' +
+        '<li><a href="https://' + esc(org().toLowerCase()) + '.github.io/' + esc(team.repo) + '/" target="_blank" rel="noopener noreferrer">Team site</a></li>' +
         '<li>' + ((t.members || []).length) + ' joined' + ((t.members || []).length ? ': ' + t.members.map(function (u) { return '@' + esc(u); }).join(', ') : '') + '</li>' +
         '<li>' + (t.open_threads || 0) + ' open comment threads</li>' +
         '<li>Last change ' + (t.last_change ? esc(timeAgo(t.last_change.date)) + ' by @' + esc(t.last_change.who) : 'none yet') + '</li>' +
@@ -917,7 +923,77 @@
     return html;
   }
 
+  function diffLines(patch) {
+    return String(patch || '').split('\n').filter(function (l) { return /^[+-]/.test(l) && !/^(\+\+\+|---)/.test(l) && !/^[+-]\s*\|[\s:|-]+\|\s*$/.test(l); }).map(function (l) {
+      const add = l.charAt(0) === '+';
+      return '<div class="diff-line ' + (add ? 'diff-add' : 'diff-del') + '"><span class="diff-sign">' + (add ? 'Added' : 'Removed') + '</span><span>' +
+        esc(l.slice(1).replace(/<br>/g, ' / ').replace(/^\s*\|\s*|\s*\|\s*$/g, '').replace(/\s*\|\s*/g, '  |  ')) + '</span></div>';
+    }).join('') || '<p class="muted">No text changed.</p>';
+  }
+
+  function reviewModal(key) {
+    const parts = key.split('#');
+    const repo = parts[0], number = parts[1];
+    const item = waitingChanges().find(function (w) { return w.repo === repo && String(w.number) === number; }) || {};
+    openModal('Review a change', '<p class="muted">Loading the change...</p>');
+    Promise.all([
+      gh('GET', '/repos/' + org() + '/' + repo + '/pulls/' + number),
+      gh('GET', '/repos/' + org() + '/' + repo + '/pulls/' + number + '/files')
+    ]).then(function (res) {
+      const pull = res[0].data, files = res[1].data || [];
+      if (res[0].status !== 200) throw new Error('This change could not be loaded.');
+      if (pull.state !== 'open') { modalBody.innerHTML = '<p>This change was already ' + (pull.merged ? 'approved' : 'closed') + '.</p>'; return; }
+      modalBody.innerHTML = '<p><strong>' + esc(item.team || repo) + '</strong>, by @' + esc(pull.user.login) + ', ' + esc(new Date(pull.created_at).toLocaleString()) + '</p>' +
+        files.map(function (f) {
+          return '<h3>' + esc(f.filename) + '</h3>' + (/\.md$/.test(f.filename) ? diffLines(f.patch) : '<p class="muted">File ' + esc(f.status) + '.</p>');
+        }).join('') +
+        '<label class="field"><span>Note to the team (optional)</span><textarea id="review-note" rows="2"></textarea></label>' +
+        '<div class="modal-actions"><button class="button" data-close>Cancel</button><button class="button danger" id="review-reject">Reject</button>' +
+        '<button class="button primary" id="review-approve">Approve and save</button></div>';
+      modalBody.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', closeModal); });
+      const base = '/repos/' + org() + '/' + repo;
+      const branch = pull.head && pull.head.ref;
+      function finish(message) {
+        if (branch && branch.indexOf('site/') === 0) gh('DELETE', base + '/git/refs/heads/' + encodeURIComponent(branch).replace(/%2F/g, '/'));
+        ((state.status && state.status.teams) || []).forEach(function (t) { if (t.repo === repo) t.waiting = (t.waiting || []).filter(function (w) { return String(w.number) !== number; }); });
+        closeModal(); render(); toast(message);
+      }
+      function note() { const n = document.getElementById('review-note').value.trim(); return n ? gh('POST', base + '/issues/' + number + '/comments', { body: n }) : Promise.resolve(); }
+      document.getElementById('review-approve').addEventListener('click', function () {
+        this.disabled = true; this.textContent = 'Saving...';
+        note().then(function () { return gh('POST', base + '/pulls/' + number + '/reviews', { event: 'APPROVE' }); })
+          .then(function () { return gh('PUT', base + '/pulls/' + number + '/merge', { merge_method: 'squash' }); })
+          .then(function (r) {
+            if (r.status !== 200) throw new Error(r.data && r.data.message ? 'GitHub did not save it: ' + r.data.message : 'GitHub did not save it.');
+            finish('Approved. The team site shows it within a minute.');
+          }).catch(function (e) { toast(e.message, true); document.getElementById('review-approve').disabled = false; });
+      });
+      document.getElementById('review-reject').addEventListener('click', function () {
+        this.disabled = true;
+        note().then(function () { return gh('PATCH', base + '/pulls/' + number, { state: 'closed' }); })
+          .then(function () { finish('Rejected. The page stays as it was.'); })
+          .catch(function (e) { toast(e.message, true); });
+      });
+    }).catch(function (e) { modalBody.innerHTML = '<p>' + esc(e.message) + '</p>'; });
+  }
+
   function wireOverview() {
+    document.getElementById('auth-save').addEventListener('click', function () {
+      const value = document.getElementById('auth-url').value.trim().replace(/\/$/, '');
+      if (value && !/^https:\/\/[a-z0-9.-]+(\/[\w-]*)*$/i.test(value)) { toast('Enter the full address, starting with https://', true); return; }
+      readJson(adminRepo(), 'settings.json', null).then(function (res) {
+        if (!res.data) throw new Error('Could not read settings.json.');
+        res.data.auth_url = value;
+        return writeJson(adminRepo(), 'settings.json', res.data, res.sha, 'Set the sign-in helper address (dashboard)');
+      }).then(function () {
+        state.settings.auth_url = value;
+        state.waitingForSync = true;
+        setTimeout(refreshRun, 5000);
+        render();
+        toast('Saved. The sync passes it to every team site in about a minute.');
+      }).catch(function (e) { toast(e.message, true); });
+    });
+    app.querySelectorAll('[data-review]').forEach(function (b) { b.addEventListener('click', function () { reviewModal(b.dataset.review); }); });
     document.getElementById('run-sync').addEventListener('click', function () {
       state.waitingForSync = true;
       runSync().then(function () { toast('The sync is running. It takes about a minute.'); }).catch(function (e) { toast(e.message, true); });

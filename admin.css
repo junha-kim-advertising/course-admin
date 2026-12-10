@@ -123,3 +123,11 @@ td.nowrap { white-space: nowrap; }
 .toast { position: fixed; top: 132px; left: 50%; transform: translateX(-50%); background: #1f2328; color: #fff; padding: 10px 16px; border-radius: 8px; z-index: 40; max-width: 90vw; }
 .toast.bad { background: #a3002a; }
 @media (max-width: 700px) { .row2 { grid-template-columns: 1fr; } main, .tabs, .top { padding-left: 14px; padding-right: 14px; } }
+
+.diff-line { display: flex; gap: 10px; padding: 5px 10px; border-radius: 4px; margin: 3px 0; font-size: 14px; }
+.diff-add { background: #e6f6ea; }
+.diff-del { background: #ffebe9; text-decoration: line-through; text-decoration-color: rgba(163,0,42,0.35); }
+.diff-sign { font-weight: 700; font-size: 12px; text-transform: uppercase; width: 64px; flex-shrink: 0; padding-top: 2px; }
+.diff-add .diff-sign { color: #1a6b32; }
+.diff-del .diff-sign { color: #a3002a; }
+.modal h3 { font-size: 15px; margin: 16px 0 6px; }

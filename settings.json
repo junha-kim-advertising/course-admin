@@ -14,5 +14,6 @@
     "New Brunswick",
     "Newark"
   ],
-  "staff_usernames": []
+  "staff_usernames": [],
+  "auth_url": ""
 }

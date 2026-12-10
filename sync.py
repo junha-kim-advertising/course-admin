@@ -50,13 +50,13 @@ SECTIONS = [
 SECTION_IDS = [s[0] for s in SECTIONS]
 SECTION_STATES = {'open', 'readonly', 'closed'}
 SYSTEM_LOCKS = [
-    '/CODEOWNERS', '/.github/', '/course.json', '/build_data.py', '/apply_form.py', '/index.html', '/app.js', '/style.css',
+    '/CODEOWNERS', '/.github/', '/course.json', '/build_data.py', '/index.html', '/app.js', '/github.js', '/editor.js', '/style.css',
     '/present.html', '/marked.umd.js', '/purify.min.js', '/milestone-template.md', '/README.md',
 ]
 RULE_SYSTEM_PATTERNS = ['CODEOWNERS', '.github/**', 'course.json', '*.html', '*.js', '*.css', '*.py', 'README.md', 'milestone-template.md']
 MAX_PATTERNS_PER_REVIEWER = 15
-TEMPLATE_FILES = {'index.html', 'app.js', 'style.css', 'present.html', 'marked.umd.js', 'purify.min.js', 'build_data.py',
-                  'apply_form.py', 'README.md', 'milestone-template.md'}
+TEMPLATE_FILES = {'index.html', 'app.js', 'github.js', 'editor.js', 'style.css', 'present.html', 'marked.umd.js', 'purify.min.js',
+                  'build_data.py', 'apply_form.py', 'README.md', 'milestone-template.md'}
 TEMPLATE_FOLDERS = ('.github/workflows/', '.github/ISSUE_TEMPLATE/')
 SAFE_NAME = re.compile(r'^[a-z0-9][a-z0-9-]*$')
 BYPASS_FULL = [
@@ -245,6 +245,7 @@ def course_json(settings, team, members, sections, tasks):
             'org': settings['org'],
             'timezone': settings.get('timezone', 'America/New_York'),
             'instructor': {'username': settings['instructor_username'], 'display': settings.get('instructor_display', settings['instructor_username'])},
+            'auth_url': settings.get('auth_url', ''),
         },
         'team': {k: team[k] for k in ('repo', 'name', 'brand', 'semester', 'campus')},
         'members': members,
@@ -548,16 +549,26 @@ def file_tree(org, repo):
 
 
 def update_site_files(org, template, repo, template_tree):
-    """Copies site files that changed in the template. Team pages (the .md files) are never touched."""
+    """Copies site files that changed in the template and removes site files the template no longer has.
+
+    Team pages (the .md files and images) are never touched.
+    """
     team_tree = file_tree(org, repo)
+    system = lambda path: path in TEMPLATE_FILES or path.startswith(TEMPLATE_FOLDERS)
     for path, sha in sorted(template_tree.items()):
-        if not (path in TEMPLATE_FILES or path.startswith(TEMPLATE_FOLDERS)) or team_tree.get(path) == sha:
+        if not system(path) or team_tree.get(path) == sha:
             continue
         _, blob = request('GET', '/repos/' + org + '/' + template + '/git/blobs/' + sha)
         body = {'message': 'Update ' + path + ' from the template (sync)', 'content': blob['content'].replace('\n', ''), 'branch': 'main'}
         if path in team_tree:
             body['sha'] = team_tree[path]
         change('PUT', '/repos/' + org + '/' + repo + '/contents/' + path, body, 'update ' + path + ' from the template')
+    if 'index.html' not in template_tree or 'app.js' not in template_tree:
+        return
+    for path, sha in sorted(team_tree.items()):
+        if system(path) and path not in template_tree:
+            change('DELETE', '/repos/' + org + '/' + repo + '/contents/' + path,
+                   {'message': 'Remove ' + path + ', no longer used (sync)', 'sha': sha, 'branch': 'main'}, 'remove ' + path)
 
 
 # ---------------------------------------------------------------------------
