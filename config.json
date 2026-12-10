@@ -1,0 +1,80 @@
+{
+  "teams": [
+    {
+      "repo": "2027sp-nb-peloton-demo",
+      "semester": "2027 Spring",
+      "campus": "New Brunswick",
+      "brand": "Peloton",
+      "name": "Team Peloton (demo)",
+      "status": "active"
+    }
+  ],
+  "sections": {
+    "2027 Spring|New Brunswick": {
+      "home": "open",
+      "decisions": "open",
+      "brief": "readonly",
+      "milestones": "open",
+      "evidence": "open",
+      "ai-log": "open",
+      "meetings": "open",
+      "feedback": "open",
+      "pitch": "closed"
+    }
+  },
+  "section_overrides": {},
+  "tasks": [
+    {
+      "id": "week07",
+      "semester": "2027 Spring",
+      "campus": "New Brunswick",
+      "title": "Big idea in one sentence",
+      "section": "milestones",
+      "file": "week07.md",
+      "opens": "2027-03-01 09:00",
+      "due": "2027-03-04 23:59",
+      "lock_after_due": false,
+      "status": "closed",
+      "instructions": "Test the idea against memorable, valuable, and deliverable."
+    },
+    {
+      "id": "week08",
+      "semester": "2027 Spring",
+      "campus": "New Brunswick",
+      "title": "AI executions and studio critique memo",
+      "section": "milestones",
+      "file": "week08.md",
+      "opens": "2027-03-08 09:00",
+      "due": "2027-03-11 23:59",
+      "lock_after_due": true,
+      "status": "closed",
+      "instructions": "Four or more executions across two formats."
+    },
+    {
+      "id": "week09",
+      "semester": "2027 Spring",
+      "campus": "New Brunswick",
+      "title": "Endorser and message decision",
+      "section": "milestones",
+      "file": "week09.md",
+      "opens": "2027-03-15 09:00",
+      "due": "2027-03-18 23:59",
+      "lock_after_due": false,
+      "status": "open",
+      "instructions": "Make the fit argument for one endorser."
+    },
+    {
+      "id": "week10",
+      "semester": "2027 Spring",
+      "campus": "New Brunswick",
+      "title": "Channel plan and one piece of content",
+      "section": "milestones",
+      "file": "week10.md",
+      "opens": "2027-03-29 09:00",
+      "due": "2027-04-01 23:59",
+      "lock_after_due": false,
+      "status": "auto",
+      "instructions": "Paid, owned, and earned, with one real piece of content."
+    }
+  ]
+}

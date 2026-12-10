@@ -1,27 +1,25 @@
 #!/usr/bin/env python3
 """Course admin sync.
 
-Reads the course settings in this repository and applies them to every team site:
-  settings.json            organization, template, instructor, time zone
-  teams.csv                one row per team (one brand, one semester, one campus)
-  members.csv              who is on which team, with each student's chosen display name
-  sections.csv             the nine sections and whether each is open, readonly, or closed
-  section-overrides.csv    exceptions for one semester, one campus, or one team
-  tasks.csv                tasks with open and due times
+The dashboard saves your choices in two files, and this script applies them to GitHub:
+  config.json      (this repository) teams, section locks for each semester and campus, tasks
+  roster.json      (the private course-records repository) students, emails, and team assignments
 
 For each active team it will:
   create the team repository from the template if it does not exist yet
   turn on the website, protect the main branch, and protect frozen copies
-  invite students listed in members.csv, and remove students marked removed
+  keep a private GitHub team for the team, with write access to its repository only
+  invite each assigned student by email, move students who changed teams, and remove dropped students
   write course.json (what the site shows) and CODEOWNERS (what is locked)
+  copy updated site files (pages layout, forms, workflows) from the template, never the team's own pages
   save a frozen copy (tag) when a task deadline passes
   keep a private archive of every comment thread
-Finally it writes dashboard.json for the instructor dashboard.
+It also keeps the organization locked down, so members can only reach their own team's repository.
+Finally it writes status.json (public, no personal data) and invites.json (private) for the dashboard.
 
 Runs from .github/workflows/sync.yml with the ADMIN_TOKEN secret. Uses only the Python standard library.
 """
 import base64
-import csv
 import json
 import os
 import re
@@ -52,15 +50,27 @@ SECTIONS = [
 SECTION_IDS = [s[0] for s in SECTIONS]
 SECTION_STATES = {'open', 'readonly', 'closed'}
 SYSTEM_LOCKS = [
-    '/CODEOWNERS', '/.github/', '/course.json', '/build_data.py', '/index.html', '/app.js', '/style.css',
+    '/CODEOWNERS', '/.github/', '/course.json', '/build_data.py', '/apply_form.py', '/index.html', '/app.js', '/style.css',
     '/present.html', '/marked.umd.js', '/purify.min.js', '/milestone-template.md', '/README.md',
 ]
+RULE_SYSTEM_PATTERNS = ['CODEOWNERS', '.github/**', 'course.json', '*.html', '*.js', '*.css', '*.py', 'README.md', 'milestone-template.md']
+MAX_PATTERNS_PER_REVIEWER = 15
+TEMPLATE_FILES = {'index.html', 'app.js', 'style.css', 'present.html', 'marked.umd.js', 'purify.min.js', 'build_data.py',
+                  'apply_form.py', 'README.md', 'milestone-template.md'}
+TEMPLATE_FOLDERS = ('.github/workflows/', '.github/ISSUE_TEMPLATE/')
 SAFE_NAME = re.compile(r'^[a-z0-9][a-z0-9-]*$')
 BYPASS_FULL = [
     {'actor_id': 5, 'actor_type': 'RepositoryRole', 'bypass_mode': 'always'},
     {'actor_id': 1, 'actor_type': 'OrganizationAdmin', 'bypass_mode': 'always'},
 ]
 BYPASS_ADMIN_ONLY = [{'actor_id': 5, 'actor_type': 'RepositoryRole', 'bypass_mode': 'always'}]
+ORG_LOCKDOWN = {
+    'default_repository_permission': 'none',
+    'members_can_create_repositories': False,
+    'members_can_create_public_repositories': False,
+    'members_can_create_private_repositories': False,
+    'members_can_fork_private_repositories': False,
+}
 
 LOG = []
 
@@ -70,32 +80,24 @@ def log(message):
     LOG.append(message)
 
 
+def now_utc_text():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
 # ---------------------------------------------------------------------------
 # Reading settings
 # ---------------------------------------------------------------------------
 
-def read_csv(name):
-    path = os.path.join(HERE, name)
-    if not os.path.exists(path):
-        return []
-    rows = []
-    with open(path, newline='', encoding='utf-8-sig') as handle:
-        for row in csv.DictReader(handle):
-            clean = {(k or '').strip().lower(): (v or '').strip() for k, v in row.items() if k is not None}
-            values = list(clean.values())
-            if not any(values) or (values and values[0].startswith('#')):
-                continue
-            rows.append(clean)
-    return rows
-
-
-def read_settings():
-    with open(os.path.join(HERE, 'settings.json'), encoding='utf-8') as handle:
-        return json.load(handle)
+def read_json_file(name, fallback):
+    try:
+        with open(os.path.join(HERE, name), encoding='utf-8') as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return fallback
 
 
 def parse_local(value, zone, end_of_day=False):
-    value = (value or '').strip()
+    value = (value or '').strip().replace('T', ' ')
     if not value:
         return None
     for pattern in ('%Y-%m-%d %H:%M', '%Y-%m-%d'):
@@ -106,99 +108,85 @@ def parse_local(value, zone, end_of_day=False):
         if pattern == '%Y-%m-%d' and end_of_day:
             moment = moment.replace(hour=23, minute=59)
         return moment.replace(tzinfo=zone)
-    raise ValueError('Cannot read the date "' + value + '". Use YYYY-MM-DD or YYYY-MM-DD HH:MM.')
+    raise ValueError('Cannot read the date "' + value + '". Use YYYY-MM-DD HH:MM.')
 
 
-def applies(target, team):
-    target = (target or '').strip().lower()
-    if target in ('', 'all'):
-        return True
-    keys = {team['repo'].lower(), team['campus'].lower(), team['semester'].lower()}
-    return any(part.strip() in keys for part in target.split(';'))
+def same(a, b):
+    return (a or '').strip().casefold() == (b or '').strip().casefold()
 
 
-def section_states(section_rows, override_rows, team):
+def cohort_key(semester, campus):
+    return (semester or '').strip() + '|' + (campus or '').strip()
+
+
+def section_states(config, team):
+    """Cohort settings first, then any exception for this one team."""
     status = {sid: 'open' for sid in SECTION_IDS}
-    titles = {sid: title for sid, title, _ in SECTIONS}
-    for row in section_rows:
-        sid = row.get('section', '')
-        state = row.get('status', 'open').lower()
+    for key, values in (config.get('sections') or {}).items():
+        semester, _, campus = key.partition('|')
+        if same(semester, team['semester']) and same(campus, team['campus']):
+            for sid, state in (values or {}).items():
+                if sid in status and state in SECTION_STATES:
+                    status[sid] = state
+    for sid, state in ((config.get('section_overrides') or {}).get(team['repo']) or {}).items():
         if sid in status and state in SECTION_STATES:
             status[sid] = state
-            if row.get('title'):
-                titles[sid] = row['title']
-
-    def rank(target):
-        target = (target or '').strip().lower()
-        if target == team['repo'].lower():
-            return 3
-        if target == team['campus'].lower():
-            return 2
-        if target == team['semester'].lower():
-            return 1
-        return 0
-
-    for row in sorted((r for r in override_rows if rank(r.get('applies_to')) > 0), key=lambda r: rank(r.get('applies_to'))):
-        sid = row.get('section', '')
-        state = row.get('status', '').lower()
-        if sid in status and state in SECTION_STATES:
-            status[sid] = state
-    return [{'id': sid, 'title': titles[sid], 'status': status[sid]} for sid in SECTION_IDS]
+    return [{'id': sid, 'title': title, 'status': status[sid]} for sid, title, _ in SECTIONS]
 
 
-def task_states(task_rows, team, sections, now, zone, problems):
+def task_status(task, now, zone):
+    opens = parse_local(task.get('opens'), zone)
+    due = parse_local(task.get('due'), zone, end_of_day=True)
+    override = (task.get('status') or 'auto').lower()
+    lock_after_due = task.get('lock_after_due', True) not in (False, 'no', 'false')
+    if override in ('open', 'closed'):
+        state = override
+    elif opens and now < opens:
+        state = 'upcoming'
+    elif due and now > due:
+        state = 'closed' if lock_after_due else 'past_due'
+    else:
+        state = 'open'
+    return state, opens, due
+
+
+def task_states(config, team, sections, now, zone, problems):
+    """A task belongs to one semester and one campus. It applies to every team in that cohort and no other."""
     open_sections = {s['id'] for s in sections if s['status'] == 'open'}
     tasks = []
-    for row in task_rows:
-        if not applies(row.get('applies_to'), team):
+    for task in config.get('tasks') or []:
+        if not (same(task.get('semester'), team['semester']) and same(task.get('campus'), team['campus'])):
             continue
-        task_id = row.get('task_id', '').lower()
+        task_id = (task.get('id') or '').lower()
         if not SAFE_NAME.match(task_id):
             problems.append('Task id "' + task_id + '" must use lowercase letters, numbers, and dashes.')
             continue
-        section = row.get('section', 'milestones') or 'milestones'
+        section = task.get('section') or 'milestones'
         if section not in SECTION_IDS:
             problems.append('Task ' + task_id + ' names an unknown section "' + section + '".')
             continue
-        file_name = row.get('file') or (task_id + '.md')
+        file_name = task.get('file') or (task_id + '.md')
         if not re.match(r'^[a-z0-9][a-z0-9-]*\.md$', file_name):
-            problems.append('Task ' + task_id + ' has an unusable file name "' + file_name + '".')
+            problems.append('Task ' + task_id + ' has an unusable page name "' + file_name + '".')
             continue
         try:
-            opens = parse_local(row.get('opens'), zone)
-            due = parse_local(row.get('due'), zone, end_of_day=True)
+            state, opens, due = task_status(task, now, zone)
         except ValueError as error:
             problems.append('Task ' + task_id + ': ' + str(error))
             continue
-        override = (row.get('status') or 'auto').lower()
-        lock_after_due = (row.get('lock_after_due') or 'yes').lower() != 'no'
-        if override == 'open':
-            state = 'open'
-        elif override == 'closed':
-            state = 'closed'
-        elif opens and now < opens:
-            state = 'upcoming'
-        elif due and now > due:
-            state = 'closed' if lock_after_due else 'past_due'
-        else:
-            state = 'open'
         tasks.append({
             'id': task_id,
-            'title': row.get('title') or task_id,
+            'title': task.get('title') or task_id,
             'section': section,
             'file': file_name,
             'opens': opens.strftime('%Y-%m-%d %H:%M') if opens else '',
             'due': due.strftime('%Y-%m-%d %H:%M') if due else '',
             'status': state,
             'editable': state in ('open', 'past_due') and section in open_sections,
-            'instructions': row.get('instructions', ''),
+            'instructions': task.get('instructions', ''),
             '_due': due,
         })
     return tasks
-
-
-RULE_SYSTEM_PATTERNS = ['CODEOWNERS', '.github/**', 'course.json', '*.html', '*.js', '*.css', '*.py']
-MAX_PATTERNS_PER_REVIEWER = 15
 
 
 def locked_patterns(sections, tasks):
@@ -259,7 +247,7 @@ def course_json(settings, team, members, sections, tasks):
             'instructor': {'username': settings['instructor_username'], 'display': settings.get('instructor_display', settings['instructor_username'])},
         },
         'team': {k: team[k] for k in ('repo', 'name', 'brand', 'semester', 'campus')},
-        'members': [{'username': m['username'], 'display': m['display']} for m in members if m['status'] != 'removed'],
+        'members': members,
         'sections': sections,
         'tasks': [{k: v for k, v in t.items() if not k.startswith('_')} for t in tasks],
     }
@@ -293,7 +281,10 @@ def request(method, path, body=None, allow=()):
     except urllib.error.HTTPError as error:
         raw = error.read().decode('utf-8', errors='replace')
         if error.code in allow:
-            return error.code, None
+            try:
+                return error.code, json.loads(raw)
+            except ValueError:
+                return error.code, None
         raise ApiError(method, path, error.code, raw[:400])
 
 
@@ -333,7 +324,7 @@ def put_file(org, repo, path, text, message, description):
 
 
 # ---------------------------------------------------------------------------
-# Team setup steps
+# Team site rules, website, frozen copies, comment archive
 # ---------------------------------------------------------------------------
 
 def main_ruleset(bypass, team_id=None, patterns=None):
@@ -377,34 +368,6 @@ def tag_ruleset(bypass):
     }
 
 
-def ensure_repo(settings, team):
-    org = settings['org']
-    status, repo = request('GET', '/repos/' + org + '/' + team['repo'], allow=(404,))
-    if status == 200:
-        return repo, False
-    change('POST', '/repos/' + org + '/' + settings['template_repo'] + '/generate', {
-        'owner': org,
-        'name': team['repo'],
-        'description': team['name'] + ' team site, ' + team['campus'] + ', ' + team['semester'],
-        'private': False,
-        'include_all_branches': False,
-    }, 'create ' + team['repo'] + ' from ' + settings['template_repo'])
-    if DRY_RUN:
-        return None, True
-    for _ in range(40):
-        time.sleep(3)
-        ready, _ = request('GET', '/repos/' + org + '/' + team['repo'] + '/contents/course.json', allow=(404, 409))
-        if ready == 200:
-            break
-    _, repo = request('GET', '/repos/' + org + '/' + team['repo'])
-    change('PATCH', '/repos/' + org + '/' + team['repo'], {
-        'homepage': 'https://' + org.lower() + '.github.io/' + team['repo'] + '/',
-        'has_wiki': False,
-        'has_projects': False,
-    }, 'set the website link for ' + team['repo'])
-    return repo, True
-
-
 def ensure_pages(org, repo):
     status, pages = request('GET', '/repos/' + org + '/' + repo + '/pages', allow=(404,))
     if status == 404:
@@ -444,24 +407,6 @@ def ensure_rulesets(org, repo, team_id, patterns):
             change('POST', '/repos/' + org + '/' + repo + '/rulesets', builder(BYPASS_ADMIN_ONLY, *args), 'add the "' + name + '" rule (admin bypass only)')
 
 
-def ensure_reviewer_team(settings):
-    """The team whose approval unlocks a locked page. The instructor is its member."""
-    org = settings['org']
-    slug = settings.get('reviewer_team', 'instructors')
-    status, team = request('GET', '/orgs/' + org + '/teams/' + slug, allow=(404,))
-    if status == 404:
-        team = change('POST', '/orgs/' + org + '/teams', {'name': slug, 'privacy': 'closed',
-                      'description': 'Approves changes to locked pages on team sites'}, 'create the ' + slug + ' team')
-    return slug, (team or {}).get('id')
-
-
-def ensure_team_access(org, slug, repo):
-    status, _ = request('GET', '/orgs/' + org + '/teams/' + slug + '/repos/' + org + '/' + repo, allow=(404,))
-    if status == 404:
-        change('PUT', '/orgs/' + org + '/teams/' + slug + '/repos/' + org + '/' + repo, {'permission': 'push'},
-               'give the ' + slug + ' team access')
-
-
 def ensure_interaction_limit(org, repo):
     _, limit = request('GET', '/repos/' + org + '/' + repo + '/interaction-limits', allow=(404,))
     expires = (limit or {}).get('expires_at')
@@ -469,42 +414,6 @@ def ensure_interaction_limit(org, repo):
     if not limit or not expires or datetime.fromisoformat(expires.replace('Z', '+00:00')) < soon:
         change('PUT', '/repos/' + org + '/' + repo + '/interaction-limits',
                {'limit': 'collaborators_only', 'expiry': 'six_months'}, 'limit comments to team members for six months')
-
-
-def sync_members(org, repo, members, instructor):
-    current = {c['login'].lower() for c in get_all('/repos/' + org + '/' + repo + '/collaborators?affiliation=direct')}
-    invitations = get_all('/repos/' + org + '/' + repo + '/invitations')
-    invited = {i['invitee']['login'].lower(): i['id'] for i in invitations if i.get('invitee')}
-    report = []
-    listed = set()
-    for member in members:
-        username = member['username']
-        entry = {'username': username, 'display': member['display'], 'status': 'no username yet'}
-        if not username:
-            report.append(entry)
-            continue
-        key = username.lower()
-        listed.add(key)
-        if member['status'] == 'removed':
-            if key in current:
-                change('DELETE', '/repos/' + org + '/' + repo + '/collaborators/' + username, None, 'remove ' + username)
-            if key in invited:
-                change('DELETE', '/repos/' + org + '/' + repo + '/invitations/' + str(invited[key]), None, 'cancel the invitation for ' + username)
-            entry['status'] = 'removed'
-        elif key in current:
-            entry['status'] = 'joined'
-        elif key in invited:
-            entry['status'] = 'invited'
-        else:
-            try:
-                change('PUT', '/repos/' + org + '/' + repo + '/collaborators/' + username, {'permission': 'push'}, 'invite ' + username)
-                entry['status'] = 'invited'
-            except ApiError as error:
-                entry['status'] = 'invite failed (check the username)'
-                log('  could not invite ' + username + ': ' + str(error))
-        report.append(entry)
-    extras = sorted(u for u in current if u not in listed and u != instructor.lower())
-    return report, extras
 
 
 def take_snapshots(org, repo, tasks, now):
@@ -554,6 +463,71 @@ def archive_threads(settings, repo, issues, comments):
              'Archive comments for ' + repo, 'archive comments for ' + repo)
 
 
+def read_repo_json(org, repo, path, fallback):
+    status, data = request('GET', '/repos/' + org + '/' + repo + '/contents/' + path + '?ref=main', allow=(404,))
+    if status != 200 or not isinstance(data, dict):
+        return fallback
+    try:
+        return json.loads(base64.b64decode(data.get('content', '')).decode('utf-8'))
+    except ValueError:
+        return fallback
+
+
+# ---------------------------------------------------------------------------
+# Organization and team setup
+# ---------------------------------------------------------------------------
+
+def ensure_repo(settings, team):
+    org = settings['org']
+    status, repo = request('GET', '/repos/' + org + '/' + team['repo'], allow=(404,))
+    if status == 200:
+        return repo, False
+    change('POST', '/repos/' + org + '/' + settings['template_repo'] + '/generate', {
+        'owner': org,
+        'name': team['repo'],
+        'description': team['name'] + ' team site, ' + team['campus'] + ', ' + team['semester'],
+        'private': False,
+        'include_all_branches': False,
+    }, 'create ' + team['repo'] + ' from ' + settings['template_repo'])
+    if DRY_RUN:
+        return None, True
+    for _ in range(40):
+        time.sleep(3)
+        ready, _ = request('GET', '/repos/' + org + '/' + team['repo'] + '/contents/course.json', allow=(404, 409))
+        if ready == 200:
+            break
+    _, repo = request('GET', '/repos/' + org + '/' + team['repo'])
+    change('PATCH', '/repos/' + org + '/' + team['repo'], {
+        'homepage': 'https://' + org.lower() + '.github.io/' + team['repo'] + '/',
+        'has_wiki': False,
+        'has_projects': False,
+    }, 'set the website link for ' + team['repo'])
+    return repo, True
+
+
+def ensure_org_lockdown(org):
+    """Members of the organization can reach only the repositories their team is given."""
+    _, current = request('GET', '/orgs/' + org)
+    wanted = {k: v for k, v in ORG_LOCKDOWN.items() if k in (current or {}) and current.get(k) != v}
+    if wanted:
+        change('PATCH', '/orgs/' + org, wanted, 'lock down organization settings (' + ', '.join(sorted(wanted)) + ')')
+
+
+def ensure_team(org, slug, description, privacy):
+    status, team = request('GET', '/orgs/' + org + '/teams/' + slug, allow=(404,))
+    if status == 404:
+        team = change('POST', '/orgs/' + org + '/teams', {'name': slug, 'privacy': privacy, 'description': description},
+                      'create the GitHub team ' + slug)
+    return (team or {}).get('id')
+
+
+def ensure_team_access(org, slug, repo):
+    status, _ = request('GET', '/orgs/' + org + '/teams/' + slug + '/repos/' + org + '/' + repo, allow=(404,))
+    if status == 404:
+        change('PUT', '/orgs/' + org + '/teams/' + slug + '/repos/' + org + '/' + repo, {'permission': 'push'},
+               'give the ' + slug + ' team write access to ' + repo)
+
+
 def ensure_records_repo(settings):
     records = settings.get('records_repo')
     if not records:
@@ -562,18 +536,185 @@ def ensure_records_repo(settings):
     if status == 404:
         change('POST', '/orgs/' + settings['org'] + '/repos', {
             'name': records, 'private': True, 'auto_init': True,
-            'description': 'Private archive of every comment thread, kept by the course admin sync.',
-        }, 'create the private archive repository ' + records)
+            'description': 'Private course records: roster, invitations, and an archive of every comment thread.',
+        }, 'create the private records repository ' + records)
+
+
+def file_tree(org, repo):
+    status, data = request('GET', '/repos/' + org + '/' + repo + '/git/trees/main?recursive=1', allow=(404, 409))
+    if status != 200 or not isinstance(data, dict):
+        return {}
+    return {item['path']: item['sha'] for item in data.get('tree', []) if item.get('type') == 'blob'}
+
+
+def update_site_files(org, template, repo, template_tree):
+    """Copies site files that changed in the template. Team pages (the .md files) are never touched."""
+    team_tree = file_tree(org, repo)
+    for path, sha in sorted(template_tree.items()):
+        if not (path in TEMPLATE_FILES or path.startswith(TEMPLATE_FOLDERS)) or team_tree.get(path) == sha:
+            continue
+        _, blob = request('GET', '/repos/' + org + '/' + template + '/git/blobs/' + sha)
+        body = {'message': 'Update ' + path + ' from the template (sync)', 'content': blob['content'].replace('\n', ''), 'branch': 'main'}
+        if path in team_tree:
+            body['sha'] = team_tree[path]
+        change('PUT', '/repos/' + org + '/' + repo + '/contents/' + path, body, 'update ' + path + ' from the template')
+
+
+# ---------------------------------------------------------------------------
+# Students
+# ---------------------------------------------------------------------------
+
+def sync_students(settings, teams, team_ids, roster, invites, problems):
+    """Invites assigned students by email (or by username), moves and removes students, and links usernames.
+
+    Returns the active members of each team, by repository.
+    """
+    org = settings['org']
+    instructor = settings['instructor_username'].lower()
+    staff = {instructor} | {u.lower() for u in settings.get('staff_usernames', [])}
+    active_repos = {t['repo'] for t in teams if t['status'] == 'active'}
+    records = invites.setdefault('students', {})
+
+    members = {}
+    team_pending = {}
+    for repo in active_repos:
+        if not team_ids.get(repo):
+            continue
+        members[repo] = {m['login'].lower(): m['login'] for m in get_all('/orgs/' + org + '/teams/' + repo + '/members?role=all')}
+        team_pending[repo] = get_all('/orgs/' + org + '/teams/' + repo + '/invitations')
+    org_pending = get_all('/orgs/' + org + '/invitations')
+    pending_by_email = {(i.get('email') or '').lower(): i for i in org_pending if i.get('email')}
+    pending_by_login = {(i.get('login') or '').lower(): i for i in org_pending if i.get('login')}
+    failed_by_email = {}
+    for item in get_all('/orgs/' + org + '/failed_invitations'):
+        if item.get('email'):
+            failed_by_email[item['email'].lower()] = item
+
+    linked = {}
+    for student in roster.get('students', []):
+        username = (student.get('username') or records.get(student['id'], {}).get('username') or '').lstrip('@')
+        if username:
+            linked[username.lower()] = student
+
+    invite_limit_hit = False
+    accepted_unlinked = {}
+    for student in roster.get('students', []):
+        sid = student['id']
+        record = records.setdefault(sid, {})
+        repo = student.get('team') or ''
+        email = (student.get('email') or '').strip().lower()
+        username = (student.get('username') or record.get('username') or '').lstrip('@')
+        removed = student.get('status') == 'removed'
+
+        if removed or repo not in active_repos:
+            pending = pending_by_email.get(email) or pending_by_login.get(username.lower())
+            if pending and removed:
+                change('DELETE', '/orgs/' + org + '/invitations/' + str(pending['id']), None, 'cancel the invitation for a removed student')
+            record.update({'state': 'removed' if removed else 'no_team', 'team': repo})
+            continue
+
+        if username:
+            record['username'] = username
+            if username.lower() in members.get(repo, {}):
+                record.update({'state': 'joined', 'team': repo, 'detail': ''})
+                continue
+            status, membership = request('GET', '/orgs/' + org + '/teams/' + repo + '/memberships/' + username, allow=(404,))
+            if status == 200 and membership.get('state') == 'pending':
+                record.update({'state': 'invited', 'team': repo})
+                continue
+            try:
+                result = change('PUT', '/orgs/' + org + '/teams/' + repo + '/memberships/' + username, {'role': 'member'},
+                                'add @' + username + ' to ' + repo)
+                state = (result or {}).get('state', 'pending')
+                record.update({'state': 'joined' if state == 'active' else 'invited', 'team': repo, 'invited_at': now_utc_text(), 'detail': ''})
+            except ApiError as error:
+                record.update({'state': 'bad_username', 'team': repo, 'detail': 'GitHub could not add this username. Check the spelling.'})
+                log('  could not add a username to ' + repo + ': ' + str(error.status))
+            continue
+
+        if not email:
+            record.update({'state': 'no_contact', 'team': repo})
+            continue
+
+        pending = pending_by_email.get(email)
+        if pending:
+            on_team = any((i.get('email') or '').lower() == email for i in team_pending.get(repo, []))
+            if on_team:
+                record.update({'state': 'invited', 'team': repo, 'invitation_id': pending['id']})
+                continue
+            change('DELETE', '/orgs/' + org + '/invitations/' + str(pending['id']), None, 'cancel an invitation to move a student to ' + repo)
+        elif record.get('invitation_id') and record.get('team') == repo:
+            failed = failed_by_email.get(email)
+            resend = student.get('resend_after') and student['resend_after'] > record.get('invited_at', '')
+            if failed and failed.get('failed_at', '') >= record.get('invited_at', '') and not resend:
+                record.update({'state': 'failed', 'detail': failed.get('failed_reason') or 'The invitation expired.'})
+                continue
+            if not failed and not resend:
+                record['state'] = 'accepted'
+                accepted_unlinked.setdefault(repo, []).append(sid)
+                continue
+
+        if invite_limit_hit:
+            record.update({'state': 'waiting_limit', 'team': repo})
+            continue
+        try:
+            created = change('POST', '/orgs/' + org + '/invitations',
+                             {'email': email, 'role': 'direct_member', 'team_ids': [team_ids[repo]]},
+                             'invite a student by email to ' + repo)
+            record.update({'state': 'invited', 'team': repo, 'invitation_id': (created or {}).get('id'),
+                           'invited_at': now_utc_text(), 'detail': ''})
+        except ApiError as error:
+            text = str(error).lower()
+            if 'already a part' in text or 'already a member' in text:
+                record.update({'state': 'in_org', 'team': repo, 'detail': 'This email already belongs to a member. Link the GitHub username.'})
+            elif 'limit' in text or error.status in (403, 429):
+                invite_limit_hit = True
+                record.update({'state': 'waiting_limit', 'team': repo, 'detail': 'GitHub limits invitations per day. The next sync tries again.'})
+            else:
+                record.update({'state': 'failed', 'team': repo, 'detail': 'GitHub refused the invitation. Check the email.'})
+                log('  invitation refused: ' + str(error.status))
+
+    # Members who joined through an email invitation: link the username when only one person could be them.
+    unmatched = {}
+    for repo, logins in members.items():
+        unknown = sorted(login for key, login in logins.items() if key not in linked and key not in staff)
+        waiting = accepted_unlinked.get(repo, [])
+        if len(unknown) == 1 and len(waiting) == 1:
+            records[waiting[0]].update({'username': unknown[0], 'state': 'joined', 'detail': ''})
+            linked[unknown[0].lower()] = next(s for s in roster['students'] if s['id'] == waiting[0])
+            log('  linked a new member of ' + repo + ' to their roster entry')
+            unknown = []
+        for sid in waiting:
+            if records[sid].get('state') == 'accepted':
+                records[sid]['detail'] = 'Joined. Choose the matching GitHub username in the dashboard.'
+        if unknown:
+            unmatched[repo] = unknown
+
+    # Students who moved to another team or were removed leave their old team.
+    for repo, logins in members.items():
+        for key, login in list(logins.items()):
+            student = linked.get(key)
+            if not student or key in staff:
+                continue
+            if student.get('status') == 'removed' or student.get('team') != repo:
+                change('DELETE', '/orgs/' + org + '/teams/' + repo + '/memberships/' + login, None, 'remove @' + login + ' from ' + repo)
+                logins.pop(key)
+
+    invites['unmatched'] = unmatched
+    result = {}
+    for repo, logins in members.items():
+        result[repo] = [{'username': login, 'display': login} for key, login in sorted(logins.items()) if key not in staff]
+    return result
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
-def load_teams(problems):
+def load_teams(config, problems):
     teams = []
-    for row in read_csv('teams.csv'):
-        repo = row.get('repo', '').lower()
+    for row in config.get('teams') or []:
+        repo = (row.get('repo') or '').lower()
         if not SAFE_NAME.match(repo):
             problems.append('Team repository name "' + repo + '" must use lowercase letters, numbers, and dashes.')
             continue
@@ -582,51 +723,15 @@ def load_teams(problems):
             'semester': row.get('semester', ''),
             'campus': row.get('campus', ''),
             'brand': row.get('brand', ''),
-            'name': row.get('team_name') or row.get('brand') or repo,
+            'name': row.get('name') or row.get('brand') or repo,
             'status': (row.get('status') or 'active').lower(),
         })
     return teams
 
 
-def load_members():
-    members = {}
-    for row in read_csv('members.csv'):
-        repo = row.get('repo', '').lower()
-        username = row.get('username', '').lstrip('@')
-        members.setdefault(repo, []).append({
-            'username': username,
-            'display': row.get('display_name') or username,
-            'status': (row.get('status') or 'active').lower(),
-        })
-    return members
-
-
-def generic_task_states(task_rows, now, zone):
-    rows = []
-    for row in task_rows:
-        try:
-            opens = parse_local(row.get('opens'), zone)
-            due = parse_local(row.get('due'), zone, end_of_day=True)
-        except ValueError:
-            continue
-        override = (row.get('status') or 'auto').lower()
-        lock_after_due = (row.get('lock_after_due') or 'yes').lower() != 'no'
-        if override in ('open', 'closed'):
-            state = override
-        elif opens and now < opens:
-            state = 'upcoming'
-        elif due and now > due:
-            state = 'closed' if lock_after_due else 'past_due'
-        else:
-            state = 'open'
-        rows.append({'id': row.get('task_id', ''), 'title': row.get('title', ''), 'section': row.get('section', ''),
-                     'applies_to': row.get('applies_to') or 'all', 'opens': row.get('opens', ''),
-                     'due': due.strftime('%Y-%m-%d %H:%M') if due else '', 'status': state})
-    return rows
-
-
 def main():
-    settings = read_settings()
+    settings = read_json_file('settings.json', {})
+    config = read_json_file('config.json', {})
     if not TOKEN:
         print('The ADMIN_TOKEN secret is not set yet, so nothing was changed.')
         print('Follow the setup steps in README.md, then run this workflow again.')
@@ -635,112 +740,132 @@ def main():
     zone = ZoneInfo(settings.get('timezone', 'America/New_York'))
     now = datetime.now(zone)
     org = settings['org']
+    records_repo = settings.get('records_repo', 'course-records')
     instructor = settings['instructor_username']
     problems = []
-    teams = load_teams(problems)
-    members_by_team = load_members()
-    section_rows = read_csv('sections.csv')
-    override_rows = read_csv('section-overrides.csv')
-    task_rows = read_csv('tasks.csv')
+    teams = load_teams(config, problems)
     log('Sync started ' + now.strftime('%Y-%m-%d %H:%M %Z') + (' (dry run)' if DRY_RUN else ''))
 
+    for step, action in (('Organization settings', lambda: ensure_org_lockdown(org)),
+                         ('Records repository', lambda: ensure_records_repo(settings))):
+        try:
+            action()
+        except ApiError as error:
+            problems.append(step + ': ' + str(error))
+    reviewer_slug = settings.get('reviewer_team', 'instructors')
+    reviewer_id = None
     try:
-        ensure_records_repo(settings)
-    except ApiError as error:
-        problems.append('Archive repository: ' + str(error))
-    team_slug, team_id = None, None
-    try:
-        team_slug, team_id = ensure_reviewer_team(settings)
+        reviewer_id = ensure_team(org, reviewer_slug, 'Approves changes to locked pages on team sites', 'closed')
     except ApiError as error:
         problems.append('Reviewer team: ' + str(error))
 
-    dashboard_teams = []
+    template_tree = {}
+    if settings.get('update_sites_from_template', True):
+        try:
+            template_tree = file_tree(org, settings['template_repo'])
+        except ApiError as error:
+            problems.append('Template: ' + str(error))
+
+    status_teams = []
+    team_ids = {}
+    created_repos = set()
     for team in teams:
         log('Team ' + team['repo'])
-        members = members_by_team.get(team['repo'], [])
         entry = {**team, 'site': 'https://' + org.lower() + '.github.io/' + team['repo'] + '/',
-                 'url': 'https://github.com/' + org + '/' + team['repo'], 'members': [], 'extras': [],
-                 'open_threads': 0, 'threads': 0, 'waiting_changes': 0, 'last_change': None, 'snapshots': [], 'errors': []}
+                 'url': 'https://github.com/' + org + '/' + team['repo'], 'members': [],
+                 'open_threads': 0, 'threads': 0, 'waiting': [], 'last_change': None, 'snapshots': [], 'errors': []}
+        status_teams.append(entry)
         try:
             repo, created = ensure_repo(settings, team)
             if repo is None:
                 entry['errors'].append('Would be created on a real run.')
-                entry['members'] = [{'username': m['username'], 'display': m['display'], 'status': 'not invited yet'} for m in members]
-                dashboard_teams.append(entry)
                 continue
+            if created:
+                created_repos.add(team['repo'])
             if team['status'] == 'archived':
                 if not repo.get('archived'):
                     change('PATCH', '/repos/' + org + '/' + team['repo'], {'archived': True}, 'archive ' + team['repo'] + ' (read only)')
-                entry['errors'] = []
-                dashboard_teams.append(entry)
                 continue
             if repo.get('archived'):
                 change('PATCH', '/repos/' + org + '/' + team['repo'], {'archived': False}, 'unarchive ' + team['repo'])
+            team_ids[team['repo']] = ensure_team(org, team['repo'], team['name'] + ', ' + team['campus'] + ', ' + team['semester'], 'secret')
+            ensure_team_access(org, team['repo'], team['repo'])
+            if reviewer_id:
+                ensure_team_access(org, reviewer_slug, team['repo'])
+        except ApiError as error:
+            entry['errors'].append(str(error))
+            log('  problem: ' + str(error))
 
+    roster = read_repo_json(org, records_repo, 'roster.json', {'students': []})
+    invites = read_repo_json(org, records_repo, 'invites.json', {'students': {}})
+    roster['students'] = [s for s in roster.get('students', []) if s.get('id')]
+    members = {}
+    try:
+        members = sync_students(settings, teams, team_ids, roster, invites, problems)
+    except ApiError as error:
+        problems.append('Students: ' + str(error))
+
+    for team, entry in zip(teams, status_teams):
+        if team['status'] != 'active' or entry['errors']:
+            continue
+        try:
+            sections = section_states(config, team)
+            tasks = task_states(config, team, sections, now, zone, problems)
             ensure_pages(org, team['repo'])
-            sections = section_states(section_rows, override_rows, team)
-            tasks = task_states(task_rows, team, sections, now, zone, problems)
-            if team_slug:
-                ensure_team_access(org, team_slug, team['repo'])
-            ensure_rulesets(org, team['repo'], team_id, locked_patterns(sections, tasks))
+            ensure_rulesets(org, team['repo'], reviewer_id, locked_patterns(sections, tasks))
+            if template_tree:
+                update_site_files(org, settings['template_repo'], team['repo'], template_tree)
             if settings.get('limit_comments_to_team', True):
                 ensure_interaction_limit(org, team['repo'])
-            entry['members'], entry['extras'] = sync_members(org, team['repo'], members, instructor)
+            entry['members'] = [m['username'] for m in members.get(team['repo'], [])]
             entry['snapshots'] = take_snapshots(org, team['repo'], tasks, now)
-            put_file(org, team['repo'], 'course.json', course_json(settings, team, members, sections, tasks),
+            put_file(org, team['repo'], 'course.json', course_json(settings, team, members.get(team['repo'], []), sections, tasks),
                      'Update course settings (sync)', 'update course.json')
             put_file(org, team['repo'], 'CODEOWNERS', codeowners_text(sections, tasks, instructor),
                      'Update locked pages (sync)', 'update CODEOWNERS')
-            if created and not DRY_RUN:
+            if team['repo'] in created_repos and not DRY_RUN:
                 try:
                     request('POST', '/repos/' + org + '/' + team['repo'] + '/actions/workflows/deploy.yml/dispatches', {'ref': 'main'})
                 except ApiError as error:
                     log('  could not start the first website build: ' + str(error))
-
             issues, comments = read_threads(org, team['repo'])
             entry['threads'] = len(issues)
-            entry['open_threads'] = sum(1 for i in issues if i['state'] == 'open')
-            entry['waiting_changes'] = len(get_all('/repos/' + org + '/' + team['repo'] + '/pulls?state=open'))
+            entry['open_threads'] = sum(1 for i in issues if i['state'] == 'open' and not i['title'].startswith('['))
+            entry['waiting'] = [{'number': p['number'], 'title': p['title'], 'url': p['html_url'], 'author': p['user']['login']}
+                                for p in get_all('/repos/' + org + '/' + team['repo'] + '/pulls?state=open')]
             _, latest = request('GET', '/repos/' + org + '/' + team['repo'] + '/commits?sha=main&per_page=1')
             if latest:
-                entry['last_change'] = {'date': latest[0]['commit']['committer']['date'],
+                entry['last_change'] = {'date': latest[0]['commit']['author']['date'],
                                         'who': (latest[0].get('author') or {}).get('login') or latest[0]['commit']['author']['name']}
             archive_threads(settings, team['repo'], issues, comments)
         except ApiError as error:
             entry['errors'].append(str(error))
             log('  problem: ' + str(error))
-        dashboard_teams.append(entry)
 
-    dashboard = {
-        'org': org,
-        'admin_repo': settings.get('admin_repo', 'course-admin'),
-        'instructor': {'username': instructor, 'display': settings.get('instructor_display', instructor)},
-        'sections': [{'id': sid, 'title': title} for sid, title, _ in SECTIONS],
-        'section_defaults': section_rows,
-        'section_overrides': override_rows,
-        'tasks': generic_task_states(task_rows, now, zone),
-        'teams': dashboard_teams,
-        'problems': problems,
-    }
-    previous = None
-    try:
-        with open(os.path.join(HERE, 'dashboard.json'), encoding='utf-8') as handle:
-            previous = json.load(handle)
-    except (OSError, ValueError):
-        previous = None
-    comparable = {k: v for k, v in (previous or {}).items() if k != 'updated'}
-    if comparable != dashboard:
-        dashboard['updated'] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    # Private: invitation status by student. Public: team status without personal data.
+    invites['updated'] = now_utc_text()
+    previous_invites = read_repo_json(org, records_repo, 'invites.json', {})
+    if {k: v for k, v in previous_invites.items() if k != 'updated'} != {k: v for k, v in invites.items() if k != 'updated'}:
         try:
-            put_file(org, settings.get('admin_repo', 'course-admin'), 'dashboard.json', json.dumps(dashboard, indent=1) + '\n',
-                     'Update dashboard (sync)', 'update the dashboard')
+            put_file(org, records_repo, 'invites.json', json.dumps(invites, indent=1, sort_keys=True) + '\n',
+                     'Update invitation status (sync)', 'update invitation status')
         except ApiError as error:
-            problems.append('Dashboard: ' + str(error))
+            problems.append('Invitation status: ' + str(error))
+
+    status = {'teams': status_teams, 'problems': problems, 'log': LOG[-60:]}
+    previous = read_json_file('status.json', {})
+    if {k: v for k, v in previous.items() if k not in ('updated', 'log')} != {k: v for k, v in status.items() if k != 'log'}:
+        status['updated'] = now_utc_text()
+        try:
+            put_file(org, settings.get('admin_repo', 'course-admin'), 'status.json', json.dumps(status, indent=1) + '\n',
+                     'Update status (sync)', 'update the dashboard status')
+        except ApiError as error:
+            problems.append('Status: ' + str(error))
 
     for problem in problems:
         log('Problem: ' + problem)
     log('Sync finished.')
-    return 1 if any(t['errors'] for t in dashboard_teams if t.get('status') != 'archived' and not DRY_RUN) else 0
+    return 1 if any(t['errors'] for t in status_teams if t.get('status') != 'archived' and not DRY_RUN) else 0
 
 
 if __name__ == '__main__':

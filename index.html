@@ -3,18 +3,44 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Course admin dashboard</title>
-  <link rel="stylesheet" href="dashboard.css?v=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Course admin</title>
+  <link rel="stylesheet" href="admin.css?v=1">
 </head>
 <body>
   <header class="top">
-    <div>
-      <div class="eyebrow">Introduction to Advertising</div>
-      <h1>Course admin dashboard</h1>
+    <div class="brand">
+      <div class="eyebrow" id="course-title">Introduction to Advertising</div>
+      <div class="title">Course admin</div>
     </div>
-    <div id="updated" class="muted"></div>
+    <div class="top-controls" id="top-controls" hidden>
+      <label class="cohort-label">Semester and campus
+        <select id="cohort-select"></select>
+      </label>
+      <button type="button" class="button ghost" id="new-cohort">New semester or campus</button>
+      <span id="sync-state" class="sync-state"></span>
+      <button type="button" class="button ghost" id="sign-out">Sign out</button>
+    </div>
   </header>
+  <nav class="tabs" id="tabs" hidden>
+    <button type="button" data-tab="people" class="tab active">Students and teams</button>
+    <button type="button" data-tab="tasks" class="tab">Tasks</button>
+    <button type="button" data-tab="sections" class="tab">Sections</button>
+    <button type="button" data-tab="overview" class="tab">Overview <span id="waiting-count" class="count" hidden></span></button>
+  </nav>
   <main id="app"><p class="muted">Loading...</p></main>
-  <script src="dashboard.js?v=1"></script>
+  <div class="save-bar" id="save-bar" hidden>
+    <span id="save-summary">You have unsaved changes.</span>
+    <button type="button" class="button" id="discard">Discard</button>
+    <button type="button" class="button primary" id="save">Save and apply</button>
+  </div>
+  <div class="modal-back" id="modal-back" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head"><h2 id="modal-title"></h2><button type="button" class="close" id="modal-close" aria-label="Close">&times;</button></div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+  <div class="toast" id="toast" hidden></div>
+  <script src="admin.js?v=1"></script>
 </body>
 </html>

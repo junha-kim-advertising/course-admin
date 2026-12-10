@@ -8,5 +8,11 @@
   "course_title": "Introduction to Advertising",
   "timezone": "America/New_York",
   "limit_comments_to_team": true,
-  "reviewer_team": "instructors"
+  "reviewer_team": "instructors",
+  "email_domain": "scarletmail.rutgers.edu",
+  "campuses": [
+    "New Brunswick",
+    "Newark"
+  ],
+  "staff_usernames": []
 }
