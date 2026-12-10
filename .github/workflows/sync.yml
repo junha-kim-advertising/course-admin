@@ -1,12 +1,12 @@
 name: Sync course
 
-# Applies teams.csv, members.csv, sections.csv, section-overrides.csv, and tasks.csv to every
-# team site. Runs when you save one of those files, every 15 minutes (for task open and due
-# times), and whenever you click Run workflow on the Actions tab.
+# Applies what you set in the dashboard to every team site. Runs when the dashboard saves
+# config.json, when the dashboard saves the roster, every 15 minutes (for task open and due
+# times and new members), and whenever you click Run workflow on the Actions tab.
 on:
   push:
     branches: [main]
-    paths: ['*.csv', 'settings.json', 'sync.py']
+    paths: ['config.json', 'settings.json', 'sync.py']
   schedule:
     - cron: '*/15 * * * *'
   workflow_dispatch:
