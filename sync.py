@@ -833,7 +833,8 @@ def main():
             entry['open_threads'] = sum(1 for i in issues if i['state'] == 'open' and not i['title'].startswith('['))
             entry['waiting'] = [{'number': p['number'], 'title': p['title'], 'url': p['html_url'], 'author': p['user']['login']}
                                 for p in get_all('/repos/' + org + '/' + team['repo'] + '/pulls?state=open')]
-            _, latest = request('GET', '/repos/' + org + '/' + team['repo'] + '/commits?sha=main&per_page=1')
+            _, recent = request('GET', '/repos/' + org + '/' + team['repo'] + '/commits?sha=main&per_page=30')
+            latest = [c for c in (recent or []) if not c['commit']['message'].split('\n')[0].endswith('(sync)')]
             if latest:
                 entry['last_change'] = {'date': latest[0]['commit']['author']['date'],
                                         'who': (latest[0].get('author') or {}).get('login') or latest[0]['commit']['author']['name']}
