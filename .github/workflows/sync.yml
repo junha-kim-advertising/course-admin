@@ -1,0 +1,35 @@
+name: Sync course
+
+# Applies teams.csv, members.csv, sections.csv, section-overrides.csv, and tasks.csv to every
+# team site. Runs when you save one of those files, every 15 minutes (for task open and due
+# times), and whenever you click Run workflow on the Actions tab.
+on:
+  push:
+    branches: [main]
+    paths: ['*.csv', 'settings.json', 'sync.py']
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only report what would change
+        type: boolean
+        default: false
+
+concurrency:
+  group: course-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply course settings to every team
+        env:
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: python3 sync.py
