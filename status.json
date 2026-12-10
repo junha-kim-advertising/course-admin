@@ -10,7 +10,7 @@
    "site": "https://rbs-advertising.github.io/2027sp-nb-peloton-demo/",
    "url": "https://github.com/rbs-advertising/2027sp-nb-peloton-demo",
    "members": [],
-   "open_threads": 1,
+   "open_threads": 0,
    "threads": 2,
    "waiting": [
     {
@@ -30,8 +30,9 @@
  ],
  "problems": [],
  "log": [
-  "Sync started 2026-12-10 16:56 EST",
-  "Team 2027sp-nb-peloton-demo"
+  "Sync started 2026-12-10 18:00 EST",
+  "Team 2027sp-nb-peloton-demo",
+  "  archive comments for 2027sp-nb-peloton-demo"
  ],
- "updated": "2026-12-10T21:56:58Z"
+ "updated": "2026-12-10T23:01:08Z"
 }
