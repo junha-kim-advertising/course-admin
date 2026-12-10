@@ -7,5 +7,6 @@
   "instructor_display": "Prof. Kim",
   "course_title": "Introduction to Advertising",
   "timezone": "America/New_York",
-  "limit_comments_to_team": true
+  "limit_comments_to_team": true,
+  "reviewer_team": "instructors"
 }

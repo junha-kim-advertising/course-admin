@@ -197,6 +197,31 @@ def task_states(task_rows, team, sections, now, zone, problems):
     return tasks
 
 
+RULE_SYSTEM_PATTERNS = ['CODEOWNERS', '.github/**', 'course.json', '*.html', '*.js', '*.css', '*.py']
+MAX_PATTERNS_PER_REVIEWER = 15
+
+
+def locked_patterns(sections, tasks):
+    """File patterns that need instructor approval. Used by the ruleset that enforces the locks."""
+    patterns = list(RULE_SYSTEM_PATTERNS)
+    state = {s['id']: s['status'] for s in sections}
+    for sid, _, file_name in SECTIONS:
+        if state[sid] != 'open':
+            if file_name:
+                patterns.append(file_name)
+            if sid == 'milestones':
+                patterns.append('week*.md')
+    for task in tasks:
+        if not task['editable'] and task['file'] not in patterns:
+            if not (task['file'].startswith('week') and 'week*.md' in patterns):
+                patterns.append(task['file'])
+    unique = []
+    for pattern in patterns:
+        if pattern not in unique:
+            unique.append(pattern)
+    return unique
+
+
 def codeowners_text(sections, tasks, instructor):
     owner = '@' + instructor
     lines = [
@@ -311,7 +336,15 @@ def put_file(org, repo, path, text, message, description):
 # Team setup steps
 # ---------------------------------------------------------------------------
 
-def main_ruleset(bypass):
+def main_ruleset(bypass, team_id=None, patterns=None):
+    reviewers = []
+    if team_id and patterns:
+        for start in range(0, len(patterns), MAX_PATTERNS_PER_REVIEWER):
+            reviewers.append({
+                'minimum_approvals': 1,
+                'file_patterns': patterns[start:start + MAX_PATTERNS_PER_REVIEWER],
+                'reviewer': {'id': team_id, 'type': 'Team'},
+            })
     return {
         'name': 'Protect main',
         'target': 'branch',
@@ -324,9 +357,10 @@ def main_ruleset(bypass):
             {'type': 'pull_request', 'parameters': {
                 'required_approving_review_count': 0,
                 'dismiss_stale_reviews_on_push': False,
-                'require_code_owner_review': True,
+                'require_code_owner_review': False,
                 'require_last_push_approval': False,
                 'required_review_thread_resolution': False,
+                'required_reviewers': reviewers,
             }},
         ],
     }
@@ -379,18 +413,53 @@ def ensure_pages(org, repo):
         change('PUT', '/repos/' + org + '/' + repo + '/pages', {'build_type': 'workflow'}, 'publish the website from the workflow')
 
 
-def ensure_rulesets(org, repo):
-    existing = {r['name'] for r in get_all('/repos/' + org + '/' + repo + '/rulesets')}
+def reviewer_patterns(ruleset):
+    for rule in ruleset.get('rules', []):
+        if rule.get('type') == 'pull_request':
+            found = []
+            for reviewer in (rule.get('parameters') or {}).get('required_reviewers') or []:
+                found.extend(reviewer.get('file_patterns') or [])
+            return found
+    return []
+
+
+def ensure_rulesets(org, repo, team_id, patterns):
+    existing = {r['name']: r['id'] for r in get_all('/repos/' + org + '/' + repo + '/rulesets')}
     for builder in (main_ruleset, tag_ruleset):
-        name = builder(BYPASS_ADMIN_ONLY)['name']
+        args = (team_id, patterns) if builder is main_ruleset else ()
+        name = builder(BYPASS_ADMIN_ONLY, *args)['name']
         if name in existing:
+            if builder is main_ruleset:
+                _, current = request('GET', '/repos/' + org + '/' + repo + '/rulesets/' + str(existing[name]))
+                if reviewer_patterns(current or {}) != patterns:
+                    body = builder(current.get('bypass_actors') or BYPASS_FULL, *args)
+                    change('PUT', '/repos/' + org + '/' + repo + '/rulesets/' + str(existing[name]), body,
+                           'update locked pages in the "' + name + '" rule (' + ', '.join(patterns) + ')')
             continue
         try:
-            change('POST', '/repos/' + org + '/' + repo + '/rulesets', builder(BYPASS_FULL), 'add the "' + name + '" rule')
+            change('POST', '/repos/' + org + '/' + repo + '/rulesets', builder(BYPASS_FULL, *args), 'add the "' + name + '" rule')
         except ApiError as error:
             if error.status != 422:
                 raise
-            change('POST', '/repos/' + org + '/' + repo + '/rulesets', builder(BYPASS_ADMIN_ONLY), 'add the "' + name + '" rule (admin bypass only)')
+            change('POST', '/repos/' + org + '/' + repo + '/rulesets', builder(BYPASS_ADMIN_ONLY, *args), 'add the "' + name + '" rule (admin bypass only)')
+
+
+def ensure_reviewer_team(settings):
+    """The team whose approval unlocks a locked page. The instructor is its member."""
+    org = settings['org']
+    slug = settings.get('reviewer_team', 'instructors')
+    status, team = request('GET', '/orgs/' + org + '/teams/' + slug, allow=(404,))
+    if status == 404:
+        team = change('POST', '/orgs/' + org + '/teams', {'name': slug, 'privacy': 'closed',
+                      'description': 'Approves changes to locked pages on team sites'}, 'create the ' + slug + ' team')
+    return slug, (team or {}).get('id')
+
+
+def ensure_team_access(org, slug, repo):
+    status, _ = request('GET', '/orgs/' + org + '/teams/' + slug + '/repos/' + org + '/' + repo, allow=(404,))
+    if status == 404:
+        change('PUT', '/orgs/' + org + '/teams/' + slug + '/repos/' + org + '/' + repo, {'permission': 'push'},
+               'give the ' + slug + ' team access')
 
 
 def ensure_interaction_limit(org, repo):
@@ -579,6 +648,11 @@ def main():
         ensure_records_repo(settings)
     except ApiError as error:
         problems.append('Archive repository: ' + str(error))
+    team_slug, team_id = None, None
+    try:
+        team_slug, team_id = ensure_reviewer_team(settings)
+    except ApiError as error:
+        problems.append('Reviewer team: ' + str(error))
 
     dashboard_teams = []
     for team in teams:
@@ -604,13 +678,14 @@ def main():
                 change('PATCH', '/repos/' + org + '/' + team['repo'], {'archived': False}, 'unarchive ' + team['repo'])
 
             ensure_pages(org, team['repo'])
-            ensure_rulesets(org, team['repo'])
+            sections = section_states(section_rows, override_rows, team)
+            tasks = task_states(task_rows, team, sections, now, zone, problems)
+            if team_slug:
+                ensure_team_access(org, team_slug, team['repo'])
+            ensure_rulesets(org, team['repo'], team_id, locked_patterns(sections, tasks))
             if settings.get('limit_comments_to_team', True):
                 ensure_interaction_limit(org, team['repo'])
             entry['members'], entry['extras'] = sync_members(org, team['repo'], members, instructor)
-
-            sections = section_states(section_rows, override_rows, team)
-            tasks = task_states(task_rows, team, sections, now, zone, problems)
             entry['snapshots'] = take_snapshots(org, team['repo'], tasks, now)
             put_file(org, team['repo'], 'course.json', course_json(settings, team, members, sections, tasks),
                      'Update course settings (sync)', 'update course.json')
