@@ -1,4 +1,4 @@
-// Sign-in helper for the rbs-advertising team sites.
+// Sign-in helper for the advertising team sites.
 //
 // GitHub Pages cannot keep a secret, so this small Cloudflare Worker does the one step that needs one:
 // it trades the code GitHub returns after sign-in for a short-lived token, then sends the person back
@@ -8,7 +8,7 @@
 // Settings (Cloudflare dashboard, Worker, Settings, Variables and Secrets):
 //   GITHUB_CLIENT_ID      the GitHub App's Client ID           (text)
 //   GITHUB_CLIENT_SECRET  a client secret made for the App     (secret)
-//   ALLOWED_ORIGIN        https://rbs-advertising.github.io    (text)
+//   ALLOWED_ORIGIN        https://junha-kim-advertising.github.io    (text)
 
 export default {
   async fetch(request, env) {
@@ -64,14 +64,14 @@ export default {
       }), origin);
     }
 
-    return text('Sign-in helper for the rbs-advertising team sites is running.', 200);
+    return text('Sign-in helper for the advertising team sites is running.', 200);
   }
 };
 
 async function exchange(env, fields) {
   const response = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'rbs-advertising-sign-in' },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'team-sites-sign-in' },
     body: JSON.stringify(Object.assign({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET }, fields))
   });
   try { return await response.json(); } catch (e) { return {}; }

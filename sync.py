@@ -134,20 +134,27 @@ def section_states(config, team):
     return [{'id': sid, 'title': title, 'status': status[sid]} for sid, title, _ in SECTIONS]
 
 
+def late_accepted(task):
+    if 'late' in task:
+        return task.get('late') in (True, 'yes', 'true')
+    return task.get('lock_after_due', True) in (False, 'no', 'false')
+
+
 def task_status(task, now, zone):
+    """upcoming, open, past_due (deadline passed, late work still accepted), or closed."""
     opens = parse_local(task.get('opens'), zone)
     due = parse_local(task.get('due'), zone, end_of_day=True)
+    until = parse_local(task.get('late_until'), zone, end_of_day=True)
     override = (task.get('status') or 'auto').lower()
-    lock_after_due = task.get('lock_after_due', True) not in (False, 'no', 'false')
     if override in ('open', 'closed'):
         state = override
     elif opens and now < opens:
         state = 'upcoming'
     elif due and now > due:
-        state = 'closed' if lock_after_due else 'past_due'
+        state = 'past_due' if late_accepted(task) and (not until or now <= until) else 'closed'
     else:
         state = 'open'
-    return state, opens, due
+    return state, opens, due, until
 
 
 def task_states(config, team, sections, now, zone, problems):
@@ -170,7 +177,7 @@ def task_states(config, team, sections, now, zone, problems):
             problems.append('Task ' + task_id + ' has an unusable page name "' + file_name + '".')
             continue
         try:
-            state, opens, due = task_status(task, now, zone)
+            state, opens, due, until = task_status(task, now, zone)
         except ValueError as error:
             problems.append('Task ' + task_id + ': ' + str(error))
             continue
@@ -181,6 +188,10 @@ def task_states(config, team, sections, now, zone, problems):
             'file': file_name,
             'opens': opens.strftime('%Y-%m-%d %H:%M') if opens else '',
             'due': due.strftime('%Y-%m-%d %H:%M') if due else '',
+            'late_until': until.strftime('%Y-%m-%d %H:%M') if until else '',
+            'opens_at': opens.isoformat() if opens else '',
+            'due_at': due.isoformat() if due else '',
+            'late': late_accepted(task),
             'status': state,
             'editable': state in ('open', 'past_due') and section in open_sections,
             'instructions': task.get('instructions', ''),
@@ -246,6 +257,7 @@ def course_json(settings, team, members, sections, tasks):
             'timezone': settings.get('timezone', 'America/New_York'),
             'instructor': {'username': settings['instructor_username'], 'display': settings.get('instructor_display', settings['instructor_username'])},
             'auth_url': settings.get('auth_url', ''),
+            'accent_color': settings.get('accent_color', ''),
         },
         'team': {k: team[k] for k in ('repo', 'name', 'brand', 'semester', 'campus')},
         'members': members,
@@ -477,6 +489,22 @@ def read_repo_json(org, repo, path, fallback):
 # ---------------------------------------------------------------------------
 # Organization and team setup
 # ---------------------------------------------------------------------------
+
+def late_changes(org, repo, tasks, now):
+    """Pages changed after their deadline. Grading uses the frozen copy at the deadline, so this only marks lateness."""
+    late = []
+    for task in tasks:
+        due = task.get('_due')
+        if not due or now <= due:
+            continue
+        since = due.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        commits = get_all('/repos/' + org + '/' + repo + '/commits?sha=main&path=' + urllib.parse.quote(task['file']) + '&since=' + since)
+        real = [c for c in commits if not c['commit']['message'].split('\n')[0].endswith('(sync)')]
+        if real:
+            late.append({'task': task['id'], 'last': real[0]['commit']['author']['date'],
+                         'who': (real[0].get('author') or {}).get('login') or real[0]['commit']['author']['name'], 'changes': len(real)})
+    return late
+
 
 def ensure_repo(settings, team):
     org = settings['org']
@@ -799,6 +827,8 @@ def main():
                 continue
             if repo.get('archived'):
                 change('PATCH', '/repos/' + org + '/' + team['repo'], {'archived': False}, 'unarchive ' + team['repo'])
+            if repo.get('homepage') != entry['site']:
+                change('PATCH', '/repos/' + org + '/' + team['repo'], {'homepage': entry['site']}, 'update the website link for ' + team['repo'])
             team_ids[team['repo']] = ensure_team(org, team['repo'], team['name'] + ', ' + team['campus'] + ', ' + team['semester'], 'secret')
             ensure_team_access(org, team['repo'], team['repo'])
             if reviewer_id:
@@ -839,6 +869,7 @@ def main():
                     request('POST', '/repos/' + org + '/' + team['repo'] + '/actions/workflows/deploy.yml/dispatches', {'ref': 'main'})
                 except ApiError as error:
                     log('  could not start the first website build: ' + str(error))
+            entry['late'] = late_changes(org, team['repo'], tasks, now)
             issues, comments = read_threads(org, team['repo'])
             entry['threads'] = len(issues)
             entry['open_threads'] = sum(1 for i in issues if i['state'] == 'open' and not i['title'].startswith('['))

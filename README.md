@@ -2,7 +2,9 @@
 
 This repository runs every team site for Introduction to Advertising. You work in the dashboard. It saves your choices, and the sync applies them to GitHub in about a minute.
 
-Dashboard: https://rbs-advertising.github.io/course-admin/
+Dashboard: https://junha-kim-advertising.github.io/course-admin/
+
+The organization and every setting below are school neutral. To move to another school, change the email domain, campuses, time zone, and color under **Course settings**.
 
 ## One time setup
 
@@ -26,28 +28,28 @@ Students edit pages, comment, and see history on their team site. For that, the 
 **A. Create the helper on Cloudflare**
 
 1. Sign up for a free account at https://dash.cloudflare.com/sign-up.
-2. Open **Workers and Pages**, click **Create**, then **Create Worker**. Name it `rbs-sign-in` and click **Deploy**.
+2. Open **Workers and Pages**, click **Create**, then **Create Worker**. Name it `team-sites-sign-in` and click **Deploy**.
 3. Click **Edit code**. Delete everything in the editor, paste the whole content of `sign-in-helper.js` from this repository, and click **Deploy**.
-4. Copy the helper address shown at the top, for example `https://rbs-sign-in.yourname.workers.dev`.
+4. Copy the helper address shown at the top, for example `https://team-sites-sign-in.yourname.workers.dev`.
 
 **B. Create the GitHub App**
 
-1. Open https://github.com/organizations/rbs-advertising/settings/apps/new.
-2. GitHub App name: `RBS Advertising team sites`. Homepage URL: `https://rbs-advertising.github.io`.
-3. Callback URL: the helper address followed by `/callback`, for example `https://rbs-sign-in.yourname.workers.dev/callback`.
+1. Open https://github.com/organizations/junha-kim-advertising/settings/apps/new.
+2. GitHub App name: `Advertising team sites`. Homepage URL: `https://junha-kim-advertising.github.io`.
+3. Callback URL: the helper address followed by `/callback`, for example `https://team-sites-sign-in.yourname.workers.dev/callback`.
 4. Leave **Expire user authorization tokens** checked. Leave **Request user authorization (OAuth) during installation** unchecked.
 5. Under Webhook, uncheck **Active**.
 6. Under Repository permissions, set **Contents**, **Issues**, and **Pull requests** to **Read and write**. Leave everything else as is.
 7. Where can this GitHub App be installed: **Only on this account**. Click **Create GitHub App**.
 8. On the next page, copy the **Client ID**. Click **Generate a new client secret** and copy the secret.
-9. In the left menu, click **Install App**, then **Install** next to rbs-advertising, choose **All repositories**, and click **Install**.
+9. In the left menu, click **Install App**, then **Install** next to junha-kim-advertising, choose **All repositories**, and click **Install**.
 
 **C. Connect the two**
 
-1. Back in Cloudflare, open the `rbs-sign-in` worker, then **Settings**, then **Variables and Secrets**.
+1. Back in Cloudflare, open the `team-sites-sign-in` worker, then **Settings**, then **Variables and Secrets**.
 2. Add `GITHUB_CLIENT_ID` as Text with the Client ID.
 3. Add `GITHUB_CLIENT_SECRET` as Secret with the client secret.
-4. Add `ALLOWED_ORIGIN` as Text with `https://rbs-advertising.github.io`. Click **Deploy**.
+4. Add `ALLOWED_ORIGIN` as Text with `https://junha-kim-advertising.github.io`. Click **Deploy**.
 5. In the dashboard, open **Overview**, paste the helper address under **Sign-in on team sites**, and click **Save address**.
 
 About a minute later every team site shows **Sign in to edit and comment**. A student signs in once with GitHub, approves the app, and returns to the site.

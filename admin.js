@@ -15,7 +15,7 @@
     ['evidence', 'Evidence library'], ['ai-log', 'AI use log'], ['meetings', 'Meeting log'], ['feedback', 'Feedback'], ['pitch', 'Pitch room']
   ];
   const SECTION_STATE_LABEL = { open: 'Open', readonly: 'Read only', closed: 'Closed' };
-  const TASK_STATE_LABEL = { upcoming: 'Upcoming', open: 'Open', past_due: 'Past due', closed: 'Closed' };
+  const TASK_STATE_LABEL = { upcoming: 'Upcoming', open: 'Open', past_due: 'Late work accepted', closed: 'Closed' };
   const TASK_STATE_CLASS = { upcoming: 'blue', open: 'green', past_due: 'amber', closed: '' };
   const INVITE_LABEL = {
     none: ['Not invited yet', ''], invited: ['Invited', 'amber'], joined: ['Joined', 'green'], accepted: ['Joined, link username', 'amber'],
@@ -371,7 +371,7 @@
     const countEl = document.getElementById('waiting-count');
     countEl.hidden = !waiting; countEl.textContent = waiting;
     let html = state.scopeWarning ? '<div class="notice warn">' + esc(state.scopeWarning) + '</div>' : '';
-    if (!state.cohort) {
+    if (!state.cohort && state.tab !== 'settings') {
       html += '<h1>Welcome</h1><p class="lead">Start by adding the semester and campus you are teaching. Then add students and teams.</p>' +
         '<button class="button primary" id="first-cohort">Add a semester and campus</button>';
       app.innerHTML = html;
@@ -382,11 +382,13 @@
     if (state.tab === 'people') html += peopleView();
     else if (state.tab === 'tasks') html += tasksView();
     else if (state.tab === 'sections') html += sectionsView();
+    else if (state.tab === 'settings') html += settingsView();
     else html += overviewView();
     app.innerHTML = html;
     if (state.tab === 'people') wirePeople();
     else if (state.tab === 'tasks') wireTasks();
     else if (state.tab === 'sections') wireSections();
+    else if (state.tab === 'settings') wireSettings();
     else wireOverview();
     updateSaveBar();
   }
@@ -555,7 +557,8 @@
     const c = splitCohort(state.cohort);
     const year = (c.semester.match(/\d{4}/) || [''])[0];
     const term = { Spring: 'sp', Summer: 'su', Fall: 'fa', Winter: 'wi' }[c.semester.replace(/^\d+\s*/, '')] || slug(c.semester);
-    const campus = { 'New Brunswick': 'nb', Newark: 'nwk', Camden: 'cam' }[c.campus] || slug(c.campus).slice(0, 4);
+    const words = slug(c.campus).split('-').filter(Boolean);
+    const campus = { 'New Brunswick': 'nb', Newark: 'nwk', Camden: 'cam' }[c.campus] || (words.length > 1 ? words.map(function (w) { return w[0]; }).join('') : (words[0] || '').slice(0, 4));
     return [year + term, campus, slug(brand)].filter(Boolean).join('-');
   }
 
@@ -708,41 +711,81 @@
     return (state.config.tasks || []).filter(inCohort).sort(function (a, b) { return String(a.opens).localeCompare(String(b.opens)) || String(a.id).localeCompare(String(b.id)); });
   }
 
+  function lateOn(task) { return task.late === true || (task.late === undefined && task.lock_after_due === false); }
+  function asDate(value) { return value ? new Date(String(value).replace(' ', 'T')) : null; }
+
   function taskNow(task) {
     const now = new Date();
-    const opens = task.opens ? new Date(task.opens.replace(' ', 'T')) : null;
-    const due = task.due ? new Date(task.due.replace(' ', 'T')) : null;
+    const opens = asDate(task.opens), due = asDate(task.due), until = asDate(task.late_until);
     if (task.status === 'open' || task.status === 'closed') return task.status;
     if (opens && now < opens) return 'upcoming';
-    if (due && now > due) return task.lock_after_due === false ? 'past_due' : 'closed';
+    if (due && now > due) return lateOn(task) && (!until || now <= until) ? 'past_due' : 'closed';
     return 'open';
+  }
+
+  // Teams whose page changed after the deadline, as reported by the last sync.
+  function lateTeams(task) {
+    const out = [];
+    ((state.status && state.status.teams) || []).forEach(function (t) {
+      if (!cohortTeams().some(function (c) { return c.repo === t.repo; })) return;
+      (t.late || []).forEach(function (l) { if (l.task === task.id) out.push({ team: t.name, last: l.last }); });
+    });
+    return out;
   }
 
   function tasksView() {
     const c = splitCohort(state.cohort);
     const tasks = cohortTasks();
     let html = '<h1>Tasks</h1><p class="lead">Tasks for ' + esc(c.semester + ', ' + c.campus) + '. A task opens and closes its page for every team here, and for no team in another semester or campus. ' +
-      'Times are Eastern. When a deadline passes, each team site gets a frozen copy for grading.</p>' +
+      'Change any date right in the table. Times are ' + esc(zoneLabel()) + '. When a deadline passes, each team site gets a frozen copy for grading, and any change after it is marked late.</p>' +
       '<div class="toolbar"><button class="button primary" id="add-task">Add task</button><button class="button" id="copy-tasks">Copy tasks from another semester or campus</button></div>';
     if (!tasks.length) return html + '<div class="notice">No tasks yet for this semester and campus.</div>';
-    html += '<div class="table-wrap"><table><thead><tr><th>Task</th><th>Page</th><th>Opens</th><th>Due</th><th>Now</th><th>Control</th><th></th></tr></thead><tbody>';
+    html += '<div class="table-wrap"><table class="task-table"><thead><tr><th>Task</th><th>Opens</th><th>Due</th><th>Late work</th><th>Now</th><th>Control</th><th></th></tr></thead><tbody>';
     tasks.forEach(function (t) {
       const now = taskNow(t);
       const index = state.config.tasks.indexOf(t);
       const mode = t.status === 'open' || t.status === 'closed' ? t.status : 'auto';
-      html += '<tr><td><strong>' + esc(t.title) + '</strong>' + (t.instructions ? '<div class="muted">' + esc(t.instructions) + '</div>' : '') + '</td>' +
-        '<td class="nowrap">' + esc(t.file || t.id + '.md') + '</td><td class="nowrap">' + esc(localText(t.opens)) + '</td><td class="nowrap">' + esc(localText(t.due)) +
-        (t.lock_after_due === false ? '<div class="muted">Stays open after</div>' : '') + '</td>' +
+      const late = lateOn(t);
+      const lates = lateTeams(t);
+      html += '<tr><td><strong>' + esc(t.title) + '</strong><div class="muted small">' + esc(t.file || t.id + '.md') + '</div>' +
+        (t.instructions ? '<div class="muted small">' + esc(t.instructions) + '</div>' : '') +
+        (lates.length ? '<div class="late-list">Late: ' + lates.map(function (l) { return esc(l.team) + ' (' + esc(localText(l.last)) + ')'; }).join(', ') + '</div>' : '') + '</td>' +
+        '<td><input type="datetime-local" class="date-input" data-task="' + index + '" data-field="opens" value="' + esc(toInput(t.opens)) + '"></td>' +
+        '<td><input type="datetime-local" class="date-input" data-task="' + index + '" data-field="due" value="' + esc(toInput(t.due)) + '"></td>' +
+        '<td class="late-cell"><label class="check-inline"><input type="checkbox" data-task="' + index + '" data-field="late"' + (late ? ' checked' : '') + '> Accept late</label>' +
+        (late ? '<div class="muted small">until</div><input type="datetime-local" class="date-input" data-task="' + index + '" data-field="late_until" value="' + esc(toInput(t.late_until)) + '">' +
+          '<div class="muted small">Empty means until you close it.</div>' : '<div class="muted small">Locks at the deadline.</div>') + '</td>' +
         '<td><span class="badge ' + (TASK_STATE_CLASS[now] || '') + '">' + esc(TASK_STATE_LABEL[now]) + '</span></td>' +
         '<td><div class="seg" data-task="' + index + '">' + [['auto', 'Follow dates'], ['open', 'Open now'], ['closed', 'Closed']].map(function (o) {
           return '<button type="button" data-mode="' + o[0] + '" class="' + (mode === o[0] ? 'on ' + (o[0] === 'auto' ? '' : o[0]) : '') + '">' + o[1] + '</button>';
         }).join('') + '</div></td>' +
         '<td class="nowrap"><button class="button small" data-edit-task="' + index + '">Edit</button> <button class="button small danger" data-delete-task="' + index + '">Delete</button></td></tr>';
     });
-    return html + '</tbody></table></div>';
+    return html + '</tbody></table></div><p class="muted">Changes here are saved with the Save and apply bar at the bottom of the page.</p>';
+  }
+
+  // Applies one inline change to a task, refusing times that are out of order.
+  function setTaskField(task, field, value) {
+    const next = Object.assign({}, task);
+    if (field === 'late') { next.late = value; next.lock_after_due = !value; if (!value) next.late_until = ''; }
+    else next[field] = value;
+    const opens = asDate(next.opens), due = asDate(next.due), until = asDate(next.late_until);
+    if (opens && due && due <= opens) return 'The due time must be after the open time.';
+    if (due && until && until <= due) return 'The late deadline must be after the due time.';
+    Object.assign(task, next);
+    return '';
   }
 
   function wireTasks() {
+    app.querySelectorAll('.task-table [data-field]').forEach(function (input) {
+      input.addEventListener('change', function () {
+        const task = state.config.tasks[Number(input.dataset.task)];
+        const value = input.type === 'checkbox' ? input.checked : fromInput(input.value);
+        const problem = setTaskField(task, input.dataset.field, value);
+        if (problem) toast(problem, true);
+        render();
+      });
+    });
     document.getElementById('add-task').addEventListener('click', function () { taskModal(null); });
     document.getElementById('copy-tasks').addEventListener('click', copyTasksModal);
     app.querySelectorAll('.seg[data-task] button').forEach(function (b) {
@@ -764,7 +807,7 @@
 
   function taskModal(task) {
     const isNew = !task;
-    const t = task || { title: '', section: 'milestones', file: '', id: '', opens: '', due: '', lock_after_due: true, status: 'auto', instructions: '' };
+    const t = task || { title: '', section: 'milestones', file: '', id: '', opens: '', due: '', late: false, lock_after_due: true, late_until: '', status: 'auto', instructions: '' };
     openModal(isNew ? 'Add task' : 'Edit task',
       '<label class="field"><span>Title</span><input type="text" id="tk-title" value="' + esc(t.title) + '" placeholder="Endorser and message decision"></label>' +
       '<div class="row2"><label class="field"><span>Section</span><select id="tk-section">' + SECTIONS.filter(function (s) { return s[0] !== 'feedback'; }).map(function (s) {
@@ -773,7 +816,9 @@
       '<div class="hint">' + (isNew ? 'For a weekly milestone use week and two digits, for example week09.md.' : 'The page cannot change after the task exists.') + '</div></label></div>' +
       '<div class="row2"><label class="field"><span>Opens</span><input type="datetime-local" id="tk-opens" value="' + esc(toInput(t.opens)) + '"></label>' +
       '<label class="field"><span>Due</span><input type="datetime-local" id="tk-due" value="' + esc(toInput(t.due)) + '"></label></div>' +
-      '<label class="check"><input type="checkbox" id="tk-lock"' + (t.lock_after_due === false ? '' : ' checked') + '> Lock the page when the deadline passes</label>' +
+      '<label class="check"><input type="checkbox" id="tk-late"' + (lateOn(t) ? ' checked' : '') + '> Accept late work after the deadline. Changes after the deadline are marked late.</label>' +
+      '<label class="field"><span>Late work accepted until (optional)</span><input type="datetime-local" id="tk-until" value="' + esc(toInput(t.late_until)) + '">' +
+      '<div class="hint">Leave empty to accept late work until you close the task.</div></label>' +
       '<label class="field"><span>Instructions shown to students</span><textarea id="tk-instructions">' + esc(t.instructions) + '</textarea></label>' +
       '<div class="modal-actions"><button class="button" data-close>Cancel</button><button class="button primary" id="tk-save">' + (isNew ? 'Add task' : 'Done') + '</button></div>');
     const section = document.getElementById('tk-section'), file = document.getElementById('tk-file');
@@ -796,7 +841,10 @@
       if (opens && due && due <= opens) { toast('The due time must be after the open time.', true); return; }
       const id = isNew ? page.replace(/\.md$/, '') : t.id;
       if (isNew && state.config.tasks.some(function (o) { return o.id === id && inCohort(o); })) { toast('A task for that page already exists here. Edit it instead.', true); return; }
-      const values = { title: title, section: section.value, file: page, opens: opens, due: due, lock_after_due: document.getElementById('tk-lock').checked,
+      const late = document.getElementById('tk-late').checked;
+      const until = late ? fromInput(document.getElementById('tk-until').value) : '';
+      if (until && due && until <= due) { toast('The late deadline must be after the due time.', true); return; }
+      const values = { title: title, section: section.value, file: page, opens: opens, due: due, late: late, lock_after_due: !late, late_until: until,
         instructions: document.getElementById('tk-instructions').value.trim() };
       if (isNew) state.config.tasks.push(Object.assign({ id: id, semester: c.semester, campus: c.campus, status: 'auto' }, values));
       else Object.assign(task, values);
@@ -897,11 +945,9 @@
     if (status && status.problems && status.problems.length) {
       html += '<div class="notice bad"><strong>The last sync reported problems.</strong><ul>' + status.problems.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></div>';
     }
-    const authUrl = state.settings.auth_url || '';
-    html += '<h2>Sign-in on team sites</h2>' + (authUrl ? '<p class="muted">Students sign in through ' + esc(authUrl) + '.</p>' :
-      '<div class="notice warn">Not set up yet, so students cannot edit or comment on the sites. Follow the sign-in steps in the README, then paste the helper address here.</div>') +
-      '<div class="toolbar"><input class="search" id="auth-url" type="url" placeholder="https://rbs-sign-in.yourname.workers.dev" value="' + esc(authUrl) + '" style="min-width:360px">' +
-      '<button class="button" id="auth-save">Save address</button></div>';
+    if (!state.settings.auth_url) {
+      html += '<div class="notice warn">Sign-in on the team sites is not set up yet, so students cannot edit or comment. Follow the sign-in steps in the README, then paste the helper address under Course settings.</div>';
+    }
     html += '<h2>Changes waiting for your approval</h2>';
     html += waiting.length ? '<div class="table-wrap"><table><thead><tr><th>Team</th><th>Change</th><th>By</th><th></th></tr></thead><tbody>' + waiting.map(function (w) {
       return '<tr><td>' + esc(w.team) + '</td><td>' + esc(String(w.title).replace(/ \([a-z0-9-]+\.md\)$/, '')) + '</td><td>@' + esc(w.author) + '</td>' +
@@ -917,6 +963,10 @@
         '<li>' + (t.open_threads || 0) + ' open comment threads</li>' +
         '<li>Last change ' + (t.last_change ? esc(timeAgo(t.last_change.date)) + ' by @' + esc(t.last_change.who) : 'none yet') + '</li>' +
         '<li>Frozen copies: ' + ((t.snapshots || []).length ? esc(t.snapshots.join(', ')) : 'none yet') + '</li>' +
+        ((t.late || []).length ? '<li class="late-list">Late: ' + t.late.map(function (l) {
+          const task = cohortTasks().find(function (x) { return x.id === l.task; });
+          return esc(task ? task.title : l.task) + ' (' + esc(localText(l.last)) + ')';
+        }).join(', ') + '</li>' : '') +
         ((t.errors || []).length ? '<li style="color:#a3002a">' + esc(t.errors.join(' ')) + '</li>' : '') +
         (!byRepo[team.repo] ? '<li class="muted">Created at the next sync.</li>' : '') + '</ul></div>';
     }).join('') + '</div>';
@@ -977,22 +1027,67 @@
     }).catch(function (e) { modalBody.innerHTML = '<p>' + esc(e.message) + '</p>'; });
   }
 
-  function wireOverview() {
-    document.getElementById('auth-save').addEventListener('click', function () {
-      const value = document.getElementById('auth-url').value.trim().replace(/\/$/, '');
-      if (value && !/^https:\/\/[a-z0-9.-]+(\/[\w-]*)*$/i.test(value)) { toast('Enter the full address, starting with https://', true); return; }
+  // ---------- course settings ----------
+
+  const ZONES = [['America/New_York', 'Eastern'], ['America/Chicago', 'Central'], ['America/Denver', 'Mountain'], ['America/Phoenix', 'Arizona'], ['America/Los_Angeles', 'Pacific']];
+  function zoneLabel() { const z = ZONES.find(function (x) { return x[0] === state.settings.timezone; }); return z ? z[1] : (state.settings.timezone || 'Eastern'); }
+
+  function settingsView() {
+    const st = state.settings;
+    return '<h1>Course settings</h1><p class="lead">These apply to every semester, campus, and team site. Change them here when the course moves to another school.</p>' +
+      '<div class="settings-form">' +
+      '<label class="field"><span>Course title shown on the sites</span><input type="text" id="st-title" value="' + esc(st.course_title || '') + '"></label>' +
+      '<label class="field"><span>Your name shown on the sites</span><input type="text" id="st-display" value="' + esc(st.instructor_display || '') + '"><div class="hint">Students see this next to your comments, for example Prof. Kim.</div></label>' +
+      '<div class="row2"><label class="field"><span>Student email domain</span><input type="text" id="st-domain" value="' + esc(st.email_domain || '') + '"><div class="hint">Used to make emails from the IDs in a Canvas export, for example tamu.edu.</div></label>' +
+      '<label class="field"><span>Time zone for all task times</span><select id="st-zone">' + ZONES.map(function (z) {
+        return '<option value="' + z[0] + '"' + (z[0] === st.timezone ? ' selected' : '') + '>' + z[1] + '</option>'; }).join('') + '</select></label></div>' +
+      '<label class="field"><span>Campuses, separated by commas</span><input type="text" id="st-campuses" value="' + esc((st.campuses || []).join(', ')) + '"></label>' +
+      '<div class="row2"><label class="field"><span>Site color</span><input type="color" id="st-color" value="' + esc(st.accent_color || '#cc0033') + '"><div class="hint">Buttons, links, and highlights on every team site and here.</div></label>' +
+      '<label class="field"><span>Sign-in helper address</span><input type="url" id="st-auth" placeholder="https://team-sites-sign-in.yourname.workers.dev" value="' + esc(st.auth_url || '') + '">' +
+      '<div class="hint">' + (st.auth_url ? 'Students sign in through this address.' : 'Not set up yet. Follow the sign-in steps in the README, then paste the address here.') + '</div></label></div>' +
+      '<p><button class="button primary" id="st-save">Save settings</button></p></div>';
+  }
+
+  function wireSettings() {
+    document.getElementById('st-save').addEventListener('click', function () {
+      const button = this;
+      const auth = document.getElementById('st-auth').value.trim().replace(/\/$/, '');
+      if (auth && !/^https:\/\/[a-z0-9.-]+(\/[\w-]*)*$/i.test(auth)) { toast('Enter the full sign-in address, starting with https://', true); return; }
+      const campuses = document.getElementById('st-campuses').value.split(',').map(function (c) { return c.trim(); }).filter(Boolean);
+      if (!campuses.length) { toast('List at least one campus.', true); return; }
+      const changes = {
+        course_title: document.getElementById('st-title').value.trim() || 'Introduction to Advertising',
+        instructor_display: document.getElementById('st-display').value.trim() || state.settings.instructor_username,
+        email_domain: document.getElementById('st-domain').value.trim().replace(/^@/, '').toLowerCase(),
+        timezone: document.getElementById('st-zone').value,
+        campuses: campuses,
+        accent_color: document.getElementById('st-color').value,
+        auth_url: auth
+      };
+      button.disabled = true; button.textContent = 'Saving...';
       readJson(adminRepo(), 'settings.json', null).then(function (res) {
         if (!res.data) throw new Error('Could not read settings.json.');
-        res.data.auth_url = value;
-        return writeJson(adminRepo(), 'settings.json', res.data, res.sha, 'Set the sign-in helper address (dashboard)');
+        return writeJson(adminRepo(), 'settings.json', Object.assign(res.data, changes), res.sha, 'Update course settings (dashboard)');
       }).then(function () {
-        state.settings.auth_url = value;
+        Object.assign(state.settings, changes);
+        applyColor();
         state.waitingForSync = true;
         setTimeout(refreshRun, 5000);
         render();
-        toast('Saved. The sync passes it to every team site in about a minute.');
-      }).catch(function (e) { toast(e.message, true); });
+        toast('Saved. The sync passes the changes to every team site in about a minute.');
+      }).catch(function (e) { toast(e.message, true); button.disabled = false; button.textContent = 'Save settings'; });
     });
+  }
+
+  function applyColor() {
+    const color = state.settings && state.settings.accent_color;
+    if (!/^#[0-9a-f]{6}$/i.test(color || '')) return;
+    const dark = '#' + [1, 3, 5].map(function (i) { return Math.round(parseInt(color.substr(i, 2), 16) * 0.8).toString(16).padStart(2, '0'); }).join('');
+    document.documentElement.style.setProperty('--accent', color);
+    document.documentElement.style.setProperty('--accent-dark', dark);
+  }
+
+  function wireOverview() {
     app.querySelectorAll('[data-review]').forEach(function (b) { b.addEventListener('click', function () { reviewModal(b.dataset.review); }); });
     document.getElementById('run-sync').addEventListener('click', function () {
       state.waitingForSync = true;
@@ -1024,6 +1119,7 @@
 
   fetch('settings.json', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (settings) {
     state.settings = settings;
+    applyColor();
     document.getElementById('course-title').textContent = settings.course_title || 'Course';
     let saved = null;
     ['sessionStorage', 'localStorage'].forEach(function (k) { const s = storage(k); try { saved = saved || (s && s.getItem('admin-token')); } catch (e) { /* ignore */ } });
