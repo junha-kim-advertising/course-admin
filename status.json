@@ -7,8 +7,8 @@
    "brand": "Peloton",
    "name": "Team Peloton (demo)",
    "status": "active",
-   "site": "https://rbs-advertising.github.io/2027sp-nb-peloton-demo/",
-   "url": "https://github.com/rbs-advertising/2027sp-nb-peloton-demo",
+   "site": "https://junha-kim-advertising.github.io/2027sp-nb-peloton-demo/",
+   "url": "https://github.com/junha-kim-advertising/2027sp-nb-peloton-demo",
    "members": [],
    "open_threads": 0,
    "threads": 2,
@@ -18,13 +18,21 @@
     "who": "junha-kim-marketing"
    },
    "snapshots": [],
-   "errors": []
+   "errors": [],
+   "late": []
   }
  ],
  "problems": [],
  "log": [
-  "Sync started 2026-12-10 18:32 EST",
-  "Team 2027sp-nb-peloton-demo"
+  "Sync started 2026-12-10 18:48 EST",
+  "Team 2027sp-nb-peloton-demo",
+  "  update the website link for 2027sp-nb-peloton-demo",
+  "  update README.md from the template",
+  "  update app.js from the template",
+  "  update present.html from the template",
+  "  update style.css from the template",
+  "  update course.json",
+  "  archive comments for 2027sp-nb-peloton-demo"
  ],
- "updated": "2026-12-10T23:32:55Z"
+ "updated": "2026-12-10T23:48:55Z"
 }
