@@ -12,16 +12,9 @@
    "members": [],
    "open_threads": 0,
    "threads": 2,
-   "waiting": [
-    {
-     "number": 5,
-     "title": "Test: remove the test sentence from the locked brief",
-     "url": "https://github.com/rbs-advertising/2027sp-nb-peloton-demo/pull/5",
-     "author": "junha-kim-marketing"
-    }
-   ],
+   "waiting": [],
    "last_change": {
-    "date": "2026-12-10T20:44:45Z",
+    "date": "2026-12-10T23:32:36Z",
     "who": "junha-kim-marketing"
    },
    "snapshots": [],
@@ -30,9 +23,8 @@
  ],
  "problems": [],
  "log": [
-  "Sync started 2026-12-10 18:00 EST",
-  "Team 2027sp-nb-peloton-demo",
-  "  archive comments for 2027sp-nb-peloton-demo"
+  "Sync started 2026-12-10 18:32 EST",
+  "Team 2027sp-nb-peloton-demo"
  ],
- "updated": "2026-12-10T23:01:08Z"
+ "updated": "2026-12-10T23:32:55Z"
 }
