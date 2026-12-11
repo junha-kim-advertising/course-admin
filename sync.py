@@ -15,7 +15,7 @@ For each active team it will:
   save a frozen copy (tag) when a task deadline passes
   keep a private archive of every comment thread
 It also keeps the organization locked down, so members can only reach their own team's repository.
-Finally it writes status.json (public, no personal data) and invites.json (private) for the dashboard.
+Finally it writes status.json and invites.json for the dashboard, both in the private records repository.
 
 Runs from .github/workflows/sync.yml with the ADMIN_TOKEN secret. Uses only the Python standard library.
 """
@@ -978,14 +978,24 @@ def main():
             problems.append('Invitation status: ' + str(error))
 
     status = {'teams': status_teams, 'problems': problems, 'log': LOG[-60:]}
-    previous = read_json_file('status.json', {})
+    # Team status names members and late work, so it lives in the private records repository.
+    previous = read_repo_json(org, records_repo, 'status.json', {})
     if {k: v for k, v in previous.items() if k not in ('updated', 'log')} != {k: v for k, v in status.items() if k != 'log'}:
         status['updated'] = now_utc_text()
         try:
-            put_file(org, settings.get('admin_repo', 'course-admin'), 'status.json', json.dumps(status, indent=1) + '\n',
+            put_file(org, records_repo, 'status.json', json.dumps(status, indent=1) + '\n',
                      'Update status (sync)', 'update the dashboard status')
         except ApiError as error:
             problems.append('Status: ' + str(error))
+    try:
+        admin_repo = settings.get('admin_repo', 'course-admin')
+        old, current = request('GET', '/repos/' + org + '/' + admin_repo + '/contents/status.json?ref=main', allow=(404,))
+        if old == 200:
+            change('DELETE', '/repos/' + org + '/' + admin_repo + '/contents/status.json',
+                   {'message': 'Move team status to the private records repository (sync)', 'sha': current['sha'], 'branch': 'main'},
+                   'remove the old public status.json')
+    except ApiError as error:
+        problems.append('Old status file: ' + str(error))
 
     for problem in problems:
         log('Problem: ' + problem)

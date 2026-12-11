@@ -4,6 +4,8 @@ This repository runs every team site for Introduction to Advertising. You work i
 
 Dashboard: https://junha-kim-advertising.github.io/course-admin/
 
+Course site for students: https://junha-kim-advertising.github.io. Post this one address in Canvas. Students sign in there and land on their own team's site. You see every team there.
+
 The organization and every setting below are school neutral. To move to another school, change the email domain, campuses, time zone, and color under **Course settings**.
 
 ## One time setup
@@ -52,7 +54,17 @@ Students edit pages, comment, and see history on their team site. For that, the 
 4. Add `ALLOWED_ORIGIN` as Text with `https://junha-kim-advertising.github.io`. Click **Deploy**.
 5. In the dashboard, open **Overview**, paste the helper address under **Sign-in on team sites**, and click **Save address**.
 
-About a minute later every team site shows **Sign in to edit and comment**. A student signs in once with GitHub, approves the app, and returns to the site.
+About a minute later the course site and every team site show **Sign in**. A student signs in once with GitHub, approves the app, and lands on their team's site.
+
+### 3. Private team sites (optional, needs GitHub Team)
+
+GitHub's free plan cannot keep locks on private repositories, so team sites stay public until the organization has the GitHub Team plan, which is free for teachers.
+
+1. Apply as a teacher at https://github.com/settings/education/benefits with your school email and proof that you teach there.
+2. After approval, upgrade the `junha-kim-advertising` organization to GitHub Team from the GitHub Education benefits page.
+3. In the dashboard, open **Course settings**, check **Private team sites**, and click **Save settings**.
+
+The next sync makes every team repository private, takes down the old per-team websites, and removes site code from the team repositories. Students keep using the course site. Each one can open only their own team.
 
 ## Everyday work in the dashboard
 
@@ -67,7 +79,7 @@ About a minute later every team site shows **Sign in to edit and comment**. A st
 | Open or close a task now | **Tasks**, then **Open now** or **Closed**. **Follow dates** returns it to its open and due times. |
 | Lock or unlock a section | **Sections**. Make an exception for one team at the bottom of that page. |
 | Approve an edit to a locked page | **Overview** lists every change waiting for you. Click **Review**, read what changed, then **Approve and save** or **Reject**. |
-| Comment on a team's work | Sign in on the team site. Click **Comment** under any heading, or select text and click **Comment on selected text**. Edit, resolve, and delete comments there. |
+| Comment on a team's work | Open the team from the course site. Click **Comment** under any heading, or select text and click **Comment on selected text**. Edit, resolve, and delete comments there. |
 | End a semester | Click **Edit team** on each team and check **Archived**. The site stays online and becomes read only. |
 
 Nothing changes for students until you click **Save and apply**.
@@ -75,7 +87,7 @@ Nothing changes for students until you click **Save and apply**.
 ## What students do
 
 1. Accept the email invitation. A student without a GitHub account creates one from that email.
-2. Open the team site and click **Sign in to edit and comment**.
+2. Open the course site, https://junha-kim-advertising.github.io, and click **Sign in with GitHub**. Their team's site opens.
 3. Click **Edit this page** on any open page. Each part of the page is a text box, a list, or a table row. Click **Save changes**.
 4. Comment, reply, and see the history of every page on the site itself.
 
@@ -84,8 +96,9 @@ When a student accepts, the sync matches their GitHub username to the roster. If
 ## Privacy
 
 - The roster, with names and emails, is kept in `course-records`, a private repository. Students cannot see it.
-- Team sites are public. They show each student's GitHub username or the name the student chose, never the roster name.
-- `status.json` in this repository is public and holds no names or emails.
+- With **Private team sites** on, each team site opens only for its members and you. Without it, anyone who has a team site's address can read it.
+- Team sites show each student's GitHub username or the name the student chose, never the roster name.
+- `status.json`, the dashboard's team status, is kept in `course-records` with the roster.
 
 ## What runs where
 
@@ -103,7 +116,7 @@ When a student accepts, the sync matches their GitHub username to the roster. If
 | `index.html`, `admin.js`, `admin.css` | The dashboard |
 | `settings.json` | Organization, instructor, time zone, campuses, email domain |
 | `config.json` | Teams, section locks for each semester and campus, tasks. Written by the dashboard. |
-| `status.json` | Team status for the dashboard. Written by the sync. |
+| `course-records/status.json` | Private. Team status for the dashboard, including late work. Written by the sync. |
 | `sync.py` | Applies everything to GitHub |
 | `sign-in-helper.js` | The code you paste into the Cloudflare worker |
 | `course-records/roster.json` | Private. Students, emails, team assignments. Written by the dashboard. |

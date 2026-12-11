@@ -147,7 +147,7 @@
   function reloadStatus() {
     return Promise.all([
       readJson(recordsRepo(), 'invites.json', { students: {}, unmatched: {} }),
-      readJson(adminRepo(), 'status.json', null)
+      readJson(recordsRepo(), 'status.json', null)
     ]).then(function (results) {
       state.invites = results[0].data || { students: {}, unmatched: {} };
       state.status = results[1].data;
@@ -208,7 +208,7 @@
       readJson(adminRepo(), 'config.json', { teams: [], sections: {}, section_overrides: {}, tasks: [] }),
       readJson(recordsRepo(), 'roster.json', { students: [] }),
       readJson(recordsRepo(), 'invites.json', { students: {}, unmatched: {} }),
-      readJson(adminRepo(), 'status.json', null),
+      readJson(recordsRepo(), 'status.json', null),
       gh('GET', '/repos/' + org() + '/' + recordsRepo())
     ]).then(function (results) {
       state.config = Object.assign({ teams: [], sections: {}, section_overrides: {}, tasks: [] }, results[0].data);

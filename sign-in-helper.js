@@ -36,9 +36,16 @@ export default {
       try { state = JSON.parse(atob(url.searchParams.get('state') || '')); } catch (e) { return text('Sign-in could not finish. Go back to your team site and try again.', 400); }
       if (!safeReturn(state.back, origin)) return text('This sign-in link is not valid.', 400);
       const code = url.searchParams.get('code');
-      if (!code) return Response.redirect(state.back.split('#')[0] + '#signin-error', 302);
+      if (!code) {
+        console.log('Sign-in stopped on GitHub: ' + (url.searchParams.get('error') || 'no code'));
+        return Response.redirect(state.back.split('#')[0] + '#signin-error=' + encodeURIComponent(url.searchParams.get('error') || 'cancelled'), 302);
+      }
       const result = await exchange(env, { code: code, redirect_uri: url.origin + '/callback' });
-      if (!result.access_token) return Response.redirect(state.back.split('#')[0] + '#signin-error', 302);
+      if (!result.access_token) {
+        // Only GitHub's error code is logged and passed on, never a code or token.
+        console.log('GitHub did not give a token: ' + (result.error || 'unknown') + ' ' + (result.error_description || ''));
+        return Response.redirect(state.back.split('#')[0] + '#signin-error=' + encodeURIComponent(result.error || 'no_token'), 302);
+      }
       const payload = btoa(JSON.stringify({
         nonce: state.nonce,
         token: result.access_token,
@@ -56,7 +63,10 @@ export default {
       try { body = await request.json(); } catch (e) { /* empty body */ }
       if (!body.refresh) return cors(json({ error: 'missing refresh token' }, 400), origin);
       const result = await exchange(env, { grant_type: 'refresh_token', refresh_token: body.refresh });
-      if (!result.access_token) return cors(json({ error: 'refresh failed' }, 401), origin);
+      if (!result.access_token) {
+        console.log('GitHub did not refresh the sign-in: ' + (result.error || 'unknown') + ' ' + (result.error_description || ''));
+        return cors(json({ error: 'refresh failed' }, 401), origin);
+      }
       return cors(json({
         token: result.access_token,
         refresh: result.refresh_token || '',
