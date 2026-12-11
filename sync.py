@@ -58,6 +58,11 @@ MAX_PATTERNS_PER_REVIEWER = 15
 TEMPLATE_FILES = {'index.html', 'app.js', 'github.js', 'editor.js', 'style.css', 'present.html', 'marked.umd.js', 'purify.min.js',
                   'build_data.py', 'apply_form.py', 'README.md', 'milestone-template.md'}
 TEMPLATE_FOLDERS = ('.github/workflows/', '.github/ISSUE_TEMPLATE/')
+# When team sites are private, the course site shows every team, so team repositories keep only their pages.
+# These files are removed from them, and only the student guide still comes from the template.
+SITE_CODE_FILES = {'index.html', 'app.js', 'github.js', 'editor.js', 'style.css', 'present.html', 'marked.umd.js', 'purify.min.js',
+                   'build_data.py', 'apply_form.py', 'milestone-template.md'}
+SITE_CODE_FOLDERS = ('.github/workflows/', '.github/ISSUE_TEMPLATE/')
 SAFE_NAME = re.compile(r'^[a-z0-9][a-z0-9-]*$')
 BYPASS_FULL = [
     {'actor_id': 5, 'actor_type': 'RepositoryRole', 'bypass_mode': 'always'},
@@ -506,7 +511,72 @@ def late_changes(org, repo, tasks, now):
     return late
 
 
-def ensure_repo(settings, team):
+def course_site_url(org, repo=None):
+    """The one address students use. A team's pages open at ?team=<repository>."""
+    return 'https://' + org.lower() + '.github.io/' + ('?team=' + repo if repo else '')
+
+
+def private_mode(settings, problems):
+    """Team sites become private only on a plan where locks still work in private repositories."""
+    if not settings.get('private_team_sites'):
+        return False
+    _, info = request('GET', '/orgs/' + settings['org'])
+    plan = (((info or {}).get('plan')) or {}).get('name', '')
+    if plan in ('', 'free'):
+        problems.append('Private team sites are turned on, but the organization is on the free plan, where locks do not work in '
+                        'private repositories. Team sites stay public until the organization moves to GitHub Team, which is free for teachers.')
+        return False
+    return True
+
+
+def ensure_site_settings(settings):
+    """Keeps site.json in the course site repository in step with the course settings."""
+    org = settings['org']
+    repo = settings.get('site_repo') or org.lower() + '.github.io'
+    status, _ = request('GET', '/repos/' + org + '/' + repo, allow=(404,))
+    if status == 404:
+        return
+    data = {
+        'org': org,
+        'course_title': settings.get('course_title', 'Introduction to Advertising'),
+        'instructor': settings['instructor_username'],
+        'instructor_display': settings.get('instructor_display', settings['instructor_username']),
+        'auth_url': settings.get('auth_url', ''),
+        'accent_color': settings.get('accent_color', ''),
+        'template_repo': settings['template_repo'],
+        'admin_repo': settings.get('admin_repo', 'course-admin'),
+        'records_repo': settings.get('records_repo', 'course-records'),
+        'site_repo': repo,
+    }
+    put_file(org, repo, 'site.json', json.dumps(data, indent=2) + '\n', 'Update course settings (sync)', 'update site.json on the course site')
+
+
+def ensure_private(org, repo):
+    """A private team site: the repository is private, and its old public website is taken down."""
+    if not repo.get('private'):
+        change('PATCH', '/repos/' + org + '/' + repo['name'], {'private': True}, 'make ' + repo['name'] + ' private')
+    status, _ = request('GET', '/repos/' + org + '/' + repo['name'] + '/pages', allow=(404,))
+    if status == 200:
+        change('DELETE', '/repos/' + org + '/' + repo['name'] + '/pages', None, 'take down the old public website of ' + repo['name'])
+
+
+def strip_site_code(org, template, repo, template_tree):
+    """Removes site code and workflows from a private team repository. Team pages are never touched."""
+    team_tree = file_tree(org, repo)
+    sha = template_tree.get('README.md')
+    if sha and team_tree.get('README.md') != sha:
+        _, blob = request('GET', '/repos/' + org + '/' + template + '/git/blobs/' + sha)
+        body = {'message': 'Update README.md from the template (sync)', 'content': blob['content'].replace('\n', ''), 'branch': 'main'}
+        if 'README.md' in team_tree:
+            body['sha'] = team_tree['README.md']
+        change('PUT', '/repos/' + org + '/' + repo + '/contents/README.md', body, 'update README.md from the template')
+    for path, blob_sha in sorted(team_tree.items()):
+        if path in SITE_CODE_FILES or path.startswith(SITE_CODE_FOLDERS):
+            change('DELETE', '/repos/' + org + '/' + repo + '/contents/' + path,
+                   {'message': 'Remove ' + path + ', the course site shows this team now (sync)', 'sha': blob_sha, 'branch': 'main'}, 'remove ' + path)
+
+
+def ensure_repo(settings, team, private=False):
     org = settings['org']
     status, repo = request('GET', '/repos/' + org + '/' + team['repo'], allow=(404,))
     if status == 200:
@@ -515,7 +585,7 @@ def ensure_repo(settings, team):
         'owner': org,
         'name': team['repo'],
         'description': team['name'] + ' team site, ' + team['campus'] + ', ' + team['semester'],
-        'private': False,
+        'private': bool(private),
         'include_all_branches': False,
     }, 'create ' + team['repo'] + ' from ' + settings['template_repo'])
     if DRY_RUN:
@@ -527,7 +597,7 @@ def ensure_repo(settings, team):
             break
     _, repo = request('GET', '/repos/' + org + '/' + team['repo'])
     change('PATCH', '/repos/' + org + '/' + team['repo'], {
-        'homepage': 'https://' + org.lower() + '.github.io/' + team['repo'] + '/',
+        'homepage': course_site_url(org, team['repo']),
         'has_wiki': False,
         'has_projects': False,
     }, 'set the website link for ' + team['repo'])
@@ -786,7 +856,8 @@ def main():
     log('Sync started ' + now.strftime('%Y-%m-%d %H:%M %Z') + (' (dry run)' if DRY_RUN else ''))
 
     for step, action in (('Organization settings', lambda: ensure_org_lockdown(org)),
-                         ('Records repository', lambda: ensure_records_repo(settings))):
+                         ('Records repository', lambda: ensure_records_repo(settings)),
+                         ('Course site settings', lambda: ensure_site_settings(settings))):
         try:
             action()
         except ApiError as error:
@@ -797,6 +868,12 @@ def main():
         reviewer_id = ensure_team(org, reviewer_slug, 'Approves changes to locked pages on team sites', 'closed')
     except ApiError as error:
         problems.append('Reviewer team: ' + str(error))
+
+    try:
+        private = private_mode(settings, problems)
+    except ApiError as error:
+        problems.append('Organization plan: ' + str(error))
+        private = False
 
     template_tree = {}
     if settings.get('update_sites_from_template', True):
@@ -810,12 +887,12 @@ def main():
     created_repos = set()
     for team in teams:
         log('Team ' + team['repo'])
-        entry = {**team, 'site': 'https://' + org.lower() + '.github.io/' + team['repo'] + '/',
+        entry = {**team, 'site': course_site_url(org, team['repo']), 'private': private,
                  'url': 'https://github.com/' + org + '/' + team['repo'], 'members': [],
                  'open_threads': 0, 'threads': 0, 'waiting': [], 'last_change': None, 'snapshots': [], 'errors': []}
         status_teams.append(entry)
         try:
-            repo, created = ensure_repo(settings, team)
+            repo, created = ensure_repo(settings, team, private)
             if repo is None:
                 entry['errors'].append('Would be created on a real run.')
                 continue
@@ -827,6 +904,8 @@ def main():
                 continue
             if repo.get('archived'):
                 change('PATCH', '/repos/' + org + '/' + team['repo'], {'archived': False}, 'unarchive ' + team['repo'])
+            if private:
+                ensure_private(org, repo)
             if repo.get('homepage') != entry['site']:
                 change('PATCH', '/repos/' + org + '/' + team['repo'], {'homepage': entry['site']}, 'update the website link for ' + team['repo'])
             team_ids[team['repo']] = ensure_team(org, team['repo'], team['name'] + ', ' + team['campus'] + ', ' + team['semester'], 'secret')
@@ -852,11 +931,14 @@ def main():
         try:
             sections = section_states(config, team)
             tasks = task_states(config, team, sections, now, zone, problems)
-            ensure_pages(org, team['repo'])
+            if not private:
+                ensure_pages(org, team['repo'])
             ensure_rulesets(org, team['repo'], reviewer_id, locked_patterns(sections, tasks))
-            if template_tree:
+            if private:
+                strip_site_code(org, settings['template_repo'], team['repo'], template_tree)
+            elif template_tree:
                 update_site_files(org, settings['template_repo'], team['repo'], template_tree)
-            if settings.get('limit_comments_to_team', True):
+            if settings.get('limit_comments_to_team', True) and not private:
                 ensure_interaction_limit(org, team['repo'])
             entry['members'] = [m['username'] for m in members.get(team['repo'], [])]
             entry['snapshots'] = take_snapshots(org, team['repo'], tasks, now)
@@ -864,7 +946,7 @@ def main():
                      'Update course settings (sync)', 'update course.json')
             put_file(org, team['repo'], 'CODEOWNERS', codeowners_text(sections, tasks, instructor),
                      'Update locked pages (sync)', 'update CODEOWNERS')
-            if team['repo'] in created_repos and not DRY_RUN:
+            if team['repo'] in created_repos and not DRY_RUN and not private:
                 try:
                     request('POST', '/repos/' + org + '/' + team['repo'] + '/actions/workflows/deploy.yml/dispatches', {'ref': 'main'})
                 except ApiError as error:

@@ -15,5 +15,7 @@
     "Newark"
   ],
   "staff_usernames": [],
-  "auth_url": "https://team-sites-sign-in.themera.workers.dev"
+  "auth_url": "https://team-sites-sign-in.themera.workers.dev",
+  "private_team_sites": false,
+  "site_repo": "junha-kim-advertising.github.io"
 }

@@ -465,7 +465,7 @@
       const unmatched = (state.invites.unmatched || {})[repo] || [];
       html += '<div class="col-title"><span>' + esc(team.name) + '</span><span class="col-meta">' + students.length + '</span></div>' +
         '<div class="col-meta">' + esc(team.brand) + (team.status === 'archived' ? ', archived' : '') + '</div>' +
-        '<div class="col-actions"><a class="linkish" href="https://' + esc(org().toLowerCase()) + '.github.io/' + esc(repo) + '/" target="_blank" rel="noopener noreferrer">Open site</a>' +
+        '<div class="col-actions"><a class="linkish" href="https://' + esc(org().toLowerCase()) + '.github.io/?team=' + esc(repo) + '#home" target="_blank" rel="noopener noreferrer">Open site</a>' +
         '<button class="linkish" data-edit-team="' + esc(repo) + '">Edit team</button></div>' +
         (unmatched.length ? '<div class="col-meta" style="margin-top:4px">Joined but not matched: ' + unmatched.map(function (u) { return '@' + esc(u); }).join(', ') + '</div>' : '');
     } else {
@@ -958,7 +958,7 @@
     html += '<div class="cards">' + teams.map(function (team) {
       const t = byRepo[team.repo] || {};
       return '<div class="panel"><h3>' + esc(team.name) + '</h3><div class="stat">' + esc(team.brand) + (team.status === 'archived' ? ', archived' : '') + '</div><ul>' +
-        '<li><a href="https://' + esc(org().toLowerCase()) + '.github.io/' + esc(team.repo) + '/" target="_blank" rel="noopener noreferrer">Team site</a></li>' +
+        '<li><a href="https://' + esc(org().toLowerCase()) + '.github.io/?team=' + esc(team.repo) + '#home" target="_blank" rel="noopener noreferrer">Team site</a></li>' +
         '<li>' + ((t.members || []).length) + ' joined' + ((t.members || []).length ? ': ' + t.members.map(function (u) { return '@' + esc(u); }).join(', ') : '') + '</li>' +
         '<li>' + (t.open_threads || 0) + ' open comment threads</li>' +
         '<li>Last change ' + (t.last_change ? esc(timeAgo(t.last_change.date)) + ' by @' + esc(t.last_change.who) : 'none yet') + '</li>' +
@@ -1045,6 +1045,8 @@
       '<div class="row2"><label class="field"><span>Site color</span><input type="color" id="st-color" value="' + esc(st.accent_color || '#cc0033') + '"><div class="hint">Buttons, links, and highlights on every team site and here.</div></label>' +
       '<label class="field"><span>Sign-in helper address</span><input type="url" id="st-auth" placeholder="https://team-sites-sign-in.yourname.workers.dev" value="' + esc(st.auth_url || '') + '">' +
       '<div class="hint">' + (st.auth_url ? 'Students sign in through this address.' : 'Not set up yet. Follow the sign-in steps in the README, then paste the address here.') + '</div></label></div>' +
+      '<label class="check"><input type="checkbox" id="st-private"' + (st.private_team_sites ? ' checked' : '') + '> Private team sites. Each team site opens only for its own members and you.</label>' +
+      '<div class="hint">Needs the GitHub Team plan, which is free for teachers. Until the organization has it, the sync leaves team sites public and says so on the Overview. Students always use one address: <a href="https://' + esc(org().toLowerCase()) + '.github.io/" target="_blank" rel="noopener noreferrer">' + esc(org().toLowerCase()) + '.github.io</a>.</div>' +
       '<p><button class="button primary" id="st-save">Save settings</button></p></div>';
   }
 
@@ -1062,7 +1064,8 @@
         timezone: document.getElementById('st-zone').value,
         campuses: campuses,
         accent_color: document.getElementById('st-color').value,
-        auth_url: auth
+        auth_url: auth,
+        private_team_sites: document.getElementById('st-private').checked
       };
       button.disabled = true; button.textContent = 'Saving...';
       readJson(adminRepo(), 'settings.json', null).then(function (res) {
