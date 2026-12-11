@@ -34,7 +34,7 @@
       "opens": "2027-03-01 09:00",
       "due": "2027-03-04 23:59",
       "lock_after_due": false,
-      "status": "closed",
+      "status": "open",
       "instructions": "Test the idea against memorable, valuable, and deliverable."
     },
     {
@@ -47,7 +47,7 @@
       "opens": "2027-03-08 09:00",
       "due": "2027-03-11 23:59",
       "lock_after_due": true,
-      "status": "closed",
+      "status": "open",
       "instructions": "Four or more executions across two formats."
     },
     {
@@ -73,7 +73,7 @@
       "opens": "2027-03-29 09:00",
       "due": "2027-04-01 23:59",
       "lock_after_due": false,
-      "status": "auto",
+      "status": "open",
       "instructions": "Paid, owned, and earned, with one real piece of content."
     }
   ]
